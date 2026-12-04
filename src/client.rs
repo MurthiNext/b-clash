@@ -1,0 +1,309 @@
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use eframe::egui;
+use futures_util::StreamExt;
+use reqwest::{Method, StatusCode, header::AUTHORIZATION};
+use serde::de::DeserializeOwned;
+use tokio::{sync::mpsc, time};
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{
+        Error as WsError, Message, client::IntoClientRequest, protocol::WebSocketConfig,
+    },
+};
+
+use crate::{
+    config::Controller,
+    model::{CoreStatus, Dashboard, Feed, LOG_LIMIT, Log, TRAFFIC_SAMPLES, Traffic},
+};
+
+pub enum Selection {
+    Choose { group: String, member: String },
+    Automatic { group: String },
+}
+
+pub struct Source {
+    pub dashboard: Arc<Mutex<Dashboard>>,
+    pub ctx: egui::Context,
+}
+
+impl Source {
+    pub fn update(&self, update: impl FnOnce(&mut Dashboard)) {
+        update(&mut self.dashboard.lock().expect("Dashboard lock poisoned"));
+        self.ctx.request_repaint();
+    }
+}
+
+pub struct Api {
+    controller: Controller,
+    http: reqwest::Client,
+}
+
+impl Api {
+    pub fn new(controller: Controller) -> Result<Self, String> {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|_| "无法初始化控制器连接".to_owned())?;
+        Ok(Self { controller, http })
+    }
+
+    pub async fn observe(&self, source: &Source, commands: &mut mpsc::Receiver<Selection>) {
+        let started = time::Instant::now();
+        source.update(|data| data.endpoint = Some(self.controller.endpoint.to_string()));
+        loop {
+            match self.get("version").await {
+                Ok(version) => {
+                    source.update(|data| {
+                        data.core = CoreStatus::Running;
+                        data.version.update(Ok(version));
+                    });
+                    break;
+                }
+                Err(error) if started.elapsed() >= Duration::from_secs(4) => {
+                    source.update(|data| data.version.update(Err(error)));
+                    time::sleep(Duration::from_secs(2)).await;
+                }
+                Err(_) => time::sleep(Duration::from_millis(250)).await,
+            }
+        }
+        tokio::join!(
+            self.poll(source, "version", 5, |data| &mut data.version),
+            self.poll(source, "rules", 15, |data| &mut data.rules),
+            self.poll(source, "connections", 1, |data| &mut data.connections),
+            self.proxies(source, commands),
+            self.stream(source, "traffic", TRAFFIC),
+            self.logs(source),
+        );
+    }
+
+    async fn poll<T: DeserializeOwned>(
+        &self,
+        source: &Source,
+        path: &str,
+        seconds: u64,
+        feed: fn(&mut Dashboard) -> &mut Feed<T>,
+    ) {
+        loop {
+            let result = self.get(path).await;
+            source.update(|data| feed(data).update(result));
+            time::sleep(Duration::from_secs(seconds)).await;
+        }
+    }
+
+    async fn proxies(&self, source: &Source, commands: &mut mpsc::Receiver<Selection>) {
+        let mut refresh = time::interval(Duration::from_secs(4));
+        refresh.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        loop {
+            let switched = tokio::select! {
+                _ = refresh.tick() => false,
+                command = commands.recv() => {
+                    let Some(command) = command else { return };
+                    let result = self.apply_selection(command).await;
+                    source.update(|data| data.switch_result = Some(result));
+                    refresh.reset();
+                    true
+                }
+            };
+            let result = self.get("proxies").await;
+            source.update(|data| {
+                data.proxies.update(result);
+                if switched {
+                    data.switching = false;
+                }
+            });
+        }
+    }
+
+    async fn apply_selection(&self, selection: Selection) -> Result<(), String> {
+        let group = match &selection {
+            Selection::Choose { group, .. } | Selection::Automatic { group } => group,
+        };
+        if matches!(group.as_str(), "" | "." | "..") {
+            return Err("此策略组的名称无法通过控制器地址访问".into());
+        }
+        let mut url = self.controller.endpoint.clone();
+        url.path_segments_mut()
+            .expect("Controller URL is hierarchical")
+            .extend(["proxies", group]);
+        let request = match selection {
+            Selection::Choose { member, .. } => self
+                .request(Method::PUT, url)
+                .timeout(Duration::from_secs(8))
+                .json(&serde_json::json!({ "name": member })),
+            Selection::Automatic { .. } => self.request(Method::DELETE, url),
+        };
+        self.send(request).await.map(|_| ())
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        let url = self
+            .controller
+            .endpoint
+            .join(path)
+            .expect("API path is valid");
+        let response = self.send(self.request(Method::GET, url)).await?;
+        response.json().await.map_err(|err| {
+            if err.is_decode() {
+                "控制器返回了无法识别的数据".to_owned()
+            } else {
+                http_error(err)
+            }
+        })
+    }
+
+    fn request(&self, method: Method, url: reqwest::Url) -> reqwest::RequestBuilder {
+        let request = self.http.request(method, url);
+        match &self.controller.authorization {
+            Some(auth) => request.header(AUTHORIZATION, auth.clone()),
+            None => request,
+        }
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+        let response = request.send().await.map_err(http_error)?;
+        if !response.status().is_success() {
+            return Err(status_error(response.status()));
+        }
+        Ok(response)
+    }
+
+    async fn logs(&self, source: &Source) {
+        let Some(level) = self.controller.log_level else {
+            source.update(|data| data.logs_disabled = true);
+            return;
+        };
+        let path = format!("logs?level={level}&format=structured");
+        self.stream(source, &path, LOGS).await;
+    }
+
+    async fn stream<T: DeserializeOwned>(&self, source: &Source, path: &str, stream: Stream<T>) {
+        loop {
+            let error = self.read_stream(source, path, &stream).await;
+            source.update(|data| (stream.failed)(data, error));
+            time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+
+    async fn read_stream<T: DeserializeOwned>(
+        &self,
+        source: &Source,
+        path: &str,
+        stream: &Stream<T>,
+    ) -> String {
+        let mut url = self
+            .controller
+            .endpoint
+            .join(path)
+            .expect("API path is valid");
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme).expect("WebSocket scheme is valid");
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .expect("WebSocket URL is valid");
+        if let Some(auth) = &self.controller.authorization {
+            request.headers_mut().insert(AUTHORIZATION, auth.clone());
+        }
+        let config = WebSocketConfig::default()
+            .max_frame_size(Some(128 * 1024))
+            .max_message_size(Some(128 * 1024));
+        let mut socket = match time::timeout(
+            Duration::from_secs(5),
+            connect_async_with_config(request, Some(config), false),
+        )
+        .await
+        {
+            Ok(Ok((socket, _))) => socket,
+            Ok(Err(WsError::Http(response))) => return status_error(response.status()),
+            Ok(Err(WsError::Tls(_))) => return "实时连接的 TLS 验证失败".into(),
+            Ok(Err(_)) => return "无法建立实时连接".into(),
+            Err(_) => return "实时连接超时".into(),
+        };
+        source.update(stream.opened);
+        loop {
+            let message = if let Some(idle_timeout) = stream.idle_timeout {
+                match time::timeout(idle_timeout, socket.next()).await {
+                    Ok(message) => message,
+                    Err(_) => return "实时数据已超时".into(),
+                }
+            } else {
+                socket.next().await
+            };
+            let bytes = match message {
+                Some(Ok(Message::Text(text))) => text.into(),
+                Some(Ok(Message::Binary(bytes))) => bytes,
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return "实时连接已断开".into(),
+                _ => continue,
+            };
+            match serde_json::from_slice::<T>(&bytes) {
+                Ok(value) => source.update(|data| (stream.received)(data, value)),
+                Err(_) => return "控制器返回了无法识别的实时数据".into(),
+            }
+        }
+    }
+}
+
+fn http_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        "控制器请求超时".into()
+    } else if error.is_connect() {
+        "无法连接控制器，请检查 mihomo 是否运行及控制器地址或证书".into()
+    } else {
+        "控制器请求失败".into()
+    }
+}
+
+fn status_error(status: StatusCode) -> String {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            "控制器拒绝访问，请检查 config.yaml 的 secret 是否与运行配置一致".into()
+        }
+        _ => format!("控制器返回 HTTP {}", status.as_u16()),
+    }
+}
+
+struct Stream<T> {
+    idle_timeout: Option<Duration>,
+    opened: fn(&mut Dashboard),
+    received: fn(&mut Dashboard, T),
+    failed: fn(&mut Dashboard, String),
+}
+
+const TRAFFIC: Stream<Traffic> = Stream {
+    idle_timeout: Some(Duration::from_secs(7)),
+    opened: |data| data.traffic.update(Ok(Default::default())),
+    received: |data, sample| {
+        let history = data.traffic.value.get_or_insert_with(Default::default);
+        if history.len() >= TRAFFIC_SAMPLES {
+            history.pop_front();
+        }
+        history.push_back(sample);
+    },
+    failed: |data, error| {
+        data.traffic.value = None;
+        data.traffic.error = Some(error);
+    },
+};
+
+const LOGS: Stream<Log> = Stream {
+    idle_timeout: None,
+    opened: |data| {
+        data.logs.error = None;
+        data.logs.value.get_or_insert_with(Default::default);
+    },
+    received: |data, log| {
+        let history = data.logs.value.get_or_insert_with(Default::default);
+        if history.len() >= LOG_LIMIT {
+            history.pop_back();
+        }
+        history.push_front(log);
+    },
+    failed: |data, error| data.logs.error = Some(error),
+};

@@ -1,0 +1,5 @@
+external-controller: "{{controller}}"
+secret: "{{secret}}"
+mode: rule
+rules:
+  - MATCH,DIRECT

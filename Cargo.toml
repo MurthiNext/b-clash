@@ -1,0 +1,36 @@
+[package]
+name = "b-clash"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "A minimal native desktop client for mihomo"
+
+[dependencies]
+dirs = "6"
+eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+egui_extras = { version = "0.33.3", default-features = false }
+fontdb = "0.24"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
+open = "5"
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "native-tls", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(unix)'.dependencies]
+flate2 = "1"
+nix = { version = "0.30.1", features = ["process", "signal"] }
+
+[profile.release]
+lto = "thin"
+strip = true

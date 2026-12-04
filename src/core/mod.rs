@@ -1,0 +1,264 @@
+mod install;
+mod process;
+
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    net::{Ipv4Addr, TcpListener},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use eframe::egui;
+use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
+
+use crate::{
+    client::{Api, Selection, Source},
+    config::Controller,
+    model::{CoreStatus, Dashboard},
+};
+
+use process::Process;
+
+pub struct Paths {
+    pub work: PathBuf,
+    pub config: PathBuf,
+    root: PathBuf,
+    bootstrap: bool,
+}
+
+impl Paths {
+    pub fn new(config: Option<PathBuf>) -> io::Result<Self> {
+        let root = dirs::data_local_dir()
+            .ok_or_else(|| io::Error::other("Cannot locate the user data directory"))?
+            .join("b-clash");
+        let work = root.join("mihomo");
+        let bootstrap = config.is_none();
+        let config = match config {
+            Some(path) => std::path::absolute(path)?,
+            None => work.join("config.yaml"),
+        };
+        Ok(Self {
+            work,
+            config,
+            root,
+            bootstrap,
+        })
+    }
+
+    fn lock(&self) -> Result<File, String> {
+        let mut directory = fs::DirBuilder::new();
+        directory.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            directory.mode(0o700);
+        }
+        directory
+            .create(&self.work)
+            .map_err(|err| format!("无法创建 B Clash 的数据目录（{}）", err.kind()))?;
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.root.join("instance.lock"))
+            .map_err(|err| format!("无法打开实例锁（{}）", err.kind()))?;
+        lock.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => "此数据目录已被另一个 B Clash 窗口使用".to_owned(),
+            std::fs::TryLockError::Error(error) => format!("无法锁定实例目录（{}）", error.kind()),
+        })?;
+        Ok(lock)
+    }
+
+    fn binary(&self) -> PathBuf {
+        self.root
+            .join("bin")
+            .join(format!("mihomo{}", std::env::consts::EXE_SUFFIX))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Action {
+    Start,
+    Stop,
+}
+
+pub struct Managed {
+    pub paths: Arc<Paths>,
+    pub dashboard: Arc<Mutex<Dashboard>>,
+    pub select: mpsc::Sender<Selection>,
+    control: Option<mpsc::Sender<Action>>,
+    supervisor: Option<JoinHandle<()>>,
+    runtime: Runtime,
+}
+
+impl Managed {
+    pub fn new(ctx: egui::Context, paths: Paths) -> io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let dashboard = Arc::new(Mutex::new(Dashboard::default()));
+        let source = Source {
+            dashboard: dashboard.clone(),
+            ctx,
+        };
+        let paths = Arc::new(paths);
+        let (control, actions) = mpsc::channel(1);
+        let (select, selections) = mpsc::channel(1);
+        let supervisor = runtime.spawn(supervise(paths.clone(), source, actions, selections));
+        Ok(Self {
+            paths,
+            dashboard,
+            select,
+            control: Some(control),
+            supervisor: Some(supervisor),
+            runtime,
+        })
+    }
+
+    pub fn request(&self, action: Action) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(|channel| channel.try_send(action).is_ok())
+    }
+}
+
+impl Drop for Managed {
+    fn drop(&mut self) {
+        self.control.take();
+        if let Some(supervisor) = self.supervisor.take() {
+            let _ = self.runtime.block_on(supervisor);
+        }
+    }
+}
+
+async fn supervise(
+    paths: Arc<Paths>,
+    source: Source,
+    mut actions: mpsc::Receiver<Action>,
+    mut selections: mpsc::Receiver<Selection>,
+) {
+    let mut next = Some(Action::Start);
+    let mut lock = None;
+    while let Some(action) = next {
+        if actions.is_closed() {
+            return;
+        }
+        if matches!(action, Action::Stop) {
+            reset(&source, CoreStatus::Stopped);
+            next = actions.recv().await;
+            continue;
+        }
+        reset(&source, CoreStatus::Preparing);
+        let started = tokio::select! {
+            biased;
+            command = actions.recv() => {
+                next = command;
+                continue;
+            }
+            result = start(&paths, &source, &mut lock) => result,
+        };
+        let (mut process, api) = match started {
+            Ok(instance) => instance,
+            Err(error) => {
+                reset(&source, CoreStatus::Failed(error));
+                next = actions.recv().await;
+                continue;
+            }
+        };
+        while selections.try_recv().is_ok() {}
+
+        let command = tokio::select! {
+            result = process.wait() => {
+                let error = match result {
+                    Ok(status) => format!("mihomo 已退出（{status}），请检查配置后重试"),
+                    Err(error) => format!("无法获取 mihomo 进程状态（{}）", error.kind()),
+                };
+                drop(process);
+                reset(&source, CoreStatus::Failed(error));
+                next = actions.recv().await;
+                continue;
+            }
+            command = actions.recv() => command,
+            () = api.observe(&source, &mut selections) => None,
+        };
+        reset(&source, CoreStatus::Stopping);
+        match process.stop().await {
+            Ok(()) => next = command,
+            Err(error) => {
+                drop(process);
+                reset(
+                    &source,
+                    CoreStatus::Failed(format!("无法确认内核已停止（{}）", error.kind())),
+                );
+                next = if command.is_some() {
+                    actions.recv().await
+                } else {
+                    None
+                };
+            }
+        }
+    }
+}
+
+async fn start(
+    paths: &Paths,
+    source: &Source,
+    lock: &mut Option<File>,
+) -> Result<(Process, Api), String> {
+    if lock.is_none() {
+        *lock = Some(paths.lock()?);
+    }
+    if paths.bootstrap {
+        init_config(&paths.config)
+            .map_err(|err| format!("无法初始化 config.yaml（{}）", err.kind()))?;
+    }
+    let controller = Controller::read(&paths.config)?;
+    let binary = paths.binary();
+    install::kernel(&binary, source).await?;
+    controller.check_listeners()?;
+    let api = Api::new(controller)?;
+    source.update(|data| data.core = CoreStatus::Starting);
+    let process = Process::spawn(&binary, &paths.work, &paths.config)
+        .await
+        .map_err(|err| format!("无法启动 mihomo（{}）", err.kind()))?;
+    Ok((process, api))
+}
+
+fn reset(source: &Source, core: CoreStatus) {
+    source.update(|data| {
+        *data = Dashboard {
+            revision: data.revision.wrapping_add(1),
+            core,
+            ..Dashboard::default()
+        };
+    });
+}
+
+fn init_config(path: &Path) -> io::Result<()> {
+    if path.try_exists()? {
+        return Ok(());
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let addr = listener.local_addr()?.to_string();
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret)
+        .map_err(|_| io::Error::other("Cannot generate controller secret"))?;
+    let secret = secret
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let contents = include_str!("../../assets/config.yaml")
+        .replace("{{controller}}", &addr)
+        .replace("{{secret}}", &secret);
+    let mut config =
+        tempfile::NamedTempFile::new_in(path.parent().expect("Config has a parent directory"))?;
+    config.write_all(contents.as_bytes())?;
+    config.as_file().sync_all()?;
+    match config.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err.error),
+    }
+}
