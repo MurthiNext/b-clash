@@ -1,12 +1,13 @@
 mod options;
 mod pages;
 mod theme;
+mod widgets;
 
 use std::io;
 
 use eframe::egui::{
-    self, Align, ColorImage, CursorIcon, Frame, IconData, Layout, Margin, ResizeDirection,
-    RichText, Sense, Stroke, TextureHandle, TextureOptions, Vec2, ViewportCommand,
+    self, Align, ColorImage, CursorIcon, Frame, IconData, Layout, Margin, Rect, ResizeDirection,
+    RichText, Sense, TextureHandle, TextureOptions, UiBuilder, Vec2, ViewportCommand,
 };
 
 use crate::{
@@ -17,9 +18,12 @@ use crate::{
 
 use options::Options;
 use pages::Pages;
-use theme::{Icon, Palette};
+use theme::Palette;
+use widgets::{Icon, Transition};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+const TITLE_HEIGHT: f32 = 44.0;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 enum Page {
     #[default]
     Proxies,
@@ -42,16 +46,6 @@ impl Page {
         }
     }
 
-    fn description(self) -> &'static str {
-        match self {
-            Self::Proxies => "查看策略组和当前出站，切换代理节点。",
-            Self::Rules => "按匹配顺序查看 mihomo 规则。",
-            Self::Logs => "查看 mihomo 实时输出的日志。",
-            Self::Traffic => "查看实时速率、活跃连接和出站链路。",
-            Self::Options => "外观、窗口和独立的 mihomo 实例。",
-        }
-    }
-
     fn icon(self) -> Icon {
         match self {
             Self::Proxies => Icon::Proxy,
@@ -67,6 +61,8 @@ pub struct App {
     managed: Managed,
     logo: TextureHandle,
     page: Page,
+    return_page: Page,
+    transition: Transition,
     pages: Pages,
     options: Options,
     preferences: Preferences,
@@ -102,6 +98,8 @@ impl App {
             managed: Managed::new(cc.egui_ctx.clone(), paths)?,
             logo,
             page: Page::default(),
+            return_page: Page::default(),
+            transition: Transition::default(),
             pages: Pages::default(),
             options: Options::default(),
             preferences,
@@ -112,83 +110,163 @@ impl App {
         })
     }
 
-    fn sidebar(&mut self, ctx: &egui::Context, palette: Palette, data: &Dashboard) {
+    fn navigate(&mut self, ctx: &egui::Context, page: Page, core_options: bool) {
+        if self.page == page {
+            return;
+        }
+        if page == Page::Options {
+            self.return_page = self.page;
+            self.options.enter(core_options);
+        }
+        self.page = page;
+        self.transition.start(ctx);
+        egui::Popup::close_all(ctx);
+    }
+
+    fn sidebar(
+        &mut self,
+        ctx: &egui::Context,
+        palette: Palette,
+        data: &Dashboard,
+        custom_frame: bool,
+        maximized: bool,
+    ) {
+        let width = (ctx.viewport_rect().width() * 0.32).clamp(120.0, 188.0);
         egui::SidePanel::left("sidebar")
-            .exact_width(172.0)
+            .exact_width(width)
             .resizable(false)
             .frame(
                 Frame::new()
                     .fill(palette.sidebar)
-                    .inner_margin(Margin::symmetric(10, 12)),
+                    .inner_margin(Margin::symmetric(8, 0)),
             )
             .show(ctx, |ui| {
-                ui.set_min_width(152.0);
-                ui.spacing_mut().item_spacing.y = 3.0;
-                ui.add_space(5.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("控制台").size(11.0).color(palette.muted));
-                });
-                ui.add_space(5.0);
-                for page in Page::NAVIGATION {
-                    if theme::nav_button(ui, page.icon(), page.title(), self.page == page, palette)
-                        .clicked()
-                    {
-                        self.page = page;
-                    }
+                ui.set_min_width(width - 16.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let (brand, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), TITLE_HEIGHT),
+                    Sense::hover(),
+                );
+                let mut title = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("brand")
+                        .max_rect(brand.with_min_x(brand.left() + 8.0))
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                title.spacing_mut().item_spacing.x = 5.0;
+                title.image((self.logo.id(), Vec2::splat(18.0)));
+                title.label(RichText::new("B Clash").size(15.0));
+                if custom_frame {
+                    window_drag(ui, brand, maximized);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    if theme::nav_button(
+                    ui.add_space(12.0);
+                    if widgets::list_item(
                         ui,
-                        Icon::Options,
+                        Some(Icon::Options),
                         "选项",
                         self.page == Page::Options,
                         palette,
                     )
                     .clicked()
                     {
-                        self.page = Page::Options;
+                        self.navigate(ctx, Page::Options, false);
                     }
-                    ui.add_space(5.0);
+                    ui.add_space(7.0);
                     ui.separator();
-                    ui.add_space(5.0);
+                    ui.add_space(7.0);
                     options::status(ui, palette, data);
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            widgets::caption(ui, "控制台", palette);
+                        });
+                        ui.add_space(4.0);
+                        for page in Page::NAVIGATION {
+                            if widgets::list_item(
+                                ui,
+                                Some(page.icon()),
+                                page.title(),
+                                self.page == page,
+                                palette,
+                            )
+                            .clicked()
+                            {
+                                self.navigate(ctx, page, false);
+                            }
+                        }
+                    });
                 });
-                ui.painter().vline(
-                    ui.max_rect().right() + 10.0,
-                    ui.clip_rect().y_range(),
-                    Stroke::new(1.0_f32, palette.line),
-                );
             });
     }
 
-    fn page(&mut self, ui: &mut egui::Ui, palette: Palette, data: &mut Dashboard) {
-        ui.heading(self.page.title());
-        ui.label(
-            RichText::new(self.page.description())
-                .size(13.0)
-                .color(palette.muted),
-        );
-        ui.add_space(14.0);
-        if self.page == Page::Options {
-            self.options
-                .show(ui, palette, data, &self.managed, &mut self.preferences);
-            return;
+    fn workspace(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: Palette,
+        data: &mut Dashboard,
+        custom_frame: bool,
+        maximized: bool,
+    ) {
+        palette.paint_panel(ui, ui.max_rect());
+        let ctx = ui.ctx().clone();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let in_options = self.page == Page::Options;
+        let escape = in_options
+            && !self.options.searching()
+            && !egui::Popup::is_any_open(&ctx)
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let back = (custom_frame || in_options)
+            && title_bar(ui, palette, custom_frame, in_options, maximized);
+        if back || escape {
+            self.navigate(&ctx, self.return_page, false);
         }
-
-        if !matches!(data.core, CoreStatus::Running) {
-            if options::welcome(ui, palette, data) {
-                self.page = Page::Options;
-            }
-            return;
-        }
-
-        match self.page {
-            Page::Proxies => self.pages.proxies(ui, palette, data, &self.managed.select),
-            Page::Rules => self.pages.rules(ui, palette, &data.rules),
-            Page::Logs => self.pages.logs(ui, palette, data),
-            Page::Traffic => self.pages.traffic(ui, palette, data),
-            Page::Options => {}
+        let gutter = if ui.available_width() < 480.0 { 16 } else { 28 };
+        let page = self.page;
+        let mut open_core = false;
+        Frame::new()
+            .inner_margin(Margin {
+                left: gutter,
+                right: gutter,
+                top: 10,
+                bottom: 14,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                self.transition.show(ui, |ui| {
+                    ui.push_id(page, |ui| {
+                        if page == Page::Options {
+                            self.options.show(
+                                ui,
+                                palette,
+                                data,
+                                &self.managed,
+                                &mut self.preferences,
+                            );
+                            return;
+                        }
+                        ui.heading(page.title());
+                        ui.add_space(4.0);
+                        if !matches!(data.core, CoreStatus::Running) {
+                            open_core = options::welcome(ui, palette, data);
+                            return;
+                        }
+                        match page {
+                            Page::Proxies => {
+                                self.pages.proxies(ui, palette, data, &self.managed.select)
+                            }
+                            Page::Rules => self.pages.rules(ui, palette, &data.rules),
+                            Page::Logs => self.pages.logs(ui, palette, data),
+                            Page::Traffic => self.pages.traffic(ui, palette, data),
+                            Page::Options => unreachable!(),
+                        }
+                    });
+                });
+            });
+        if open_core {
+            self.navigate(&ctx, Page::Options, true);
         }
     }
 }
@@ -216,9 +294,9 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
         }
-        if !previous.system_frame {
+        let custom_frame = !previous.system_frame;
+        if custom_frame {
             window_resize(ctx, maximized);
-            title_bar(ctx, palette, maximized, &self.logo);
         }
         let dashboard = self.managed.dashboard.clone();
         {
@@ -228,16 +306,11 @@ impl eframe::App for App {
                 self.revision = data.revision;
                 self.pages.reset_session();
             }
-            self.sidebar(ctx, palette, &data);
+            self.sidebar(ctx, palette, &data, custom_frame, maximized);
             egui::CentralPanel::default()
-                .frame(
-                    Frame::new()
-                        .fill(palette.shell)
-                        .inner_margin(Margin::symmetric(26, 18)),
-                )
+                .frame(Frame::new().fill(palette.sidebar))
                 .show(ctx, |ui| {
-                    palette.paint_content(ui, ui.max_rect().expand2(Vec2::new(26.0, 18.0)));
-                    self.page(ui, palette, &mut data);
+                    self.workspace(ui, palette, &mut data, custom_frame, maximized);
                 });
         }
         let values = &mut self.preferences.values;
@@ -279,54 +352,84 @@ impl Drop for App {
     }
 }
 
-fn title_bar(ctx: &egui::Context, palette: Palette, maximized: bool, logo: &TextureHandle) {
-    egui::TopBottomPanel::top("title")
-        .exact_height(44.0)
-        .frame(
-            Frame::new()
-                .fill(palette.toolbar)
-                .inner_margin(Margin::symmetric(13, 7)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.image((logo.id(), Vec2::splat(25.0)));
-                ui.label(RichText::new("B Clash").size(15.0).strong());
-                let controls_width = 3.0 * (30.0 + ui.spacing().item_spacing.x);
-                let (region, _) = ui.allocate_exact_size(
-                    Vec2::new((ui.available_width() - controls_width).max(0.0), 30.0),
-                    Sense::hover(),
-                );
-                let drag = ui.interact(
-                    region.with_min_x(ui.max_rect().left()),
-                    ui.id().with("drag"),
-                    Sense::click_and_drag(),
-                );
-                if drag.double_clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                } else if drag.drag_started() {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-                if theme::icon_button(ui, Icon::Minimize, "最小化", palette).clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                }
-                let (icon, title) = if maximized {
-                    (Icon::Restore, "还原")
-                } else {
-                    (Icon::Maximize, "最大化")
-                };
-                if theme::icon_button(ui, icon, title, palette).clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                }
-                if theme::icon_button(ui, Icon::Close, "关闭", palette).clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-            });
-            ui.painter().hline(
-                ui.clip_rect().x_range(),
-                ui.max_rect().bottom() + 7.0,
-                Stroke::new(1.0_f32, palette.line),
-            );
-        });
+fn title_bar(
+    ui: &mut egui::Ui,
+    palette: Palette,
+    custom_frame: bool,
+    show_back: bool,
+    maximized: bool,
+) -> bool {
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), TITLE_HEIGHT),
+        Sense::hover(),
+    );
+    let mut left = rect.left();
+    let mut back = false;
+    if show_back {
+        let mut start = ui.new_child(
+            UiBuilder::new()
+                .id_salt("title-back")
+                .max_rect(rect.with_min_x(left + 20.0))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let mut label = egui::text::LayoutJob::default();
+        label.append(
+            &Icon::Home.glyph().to_string(),
+            0.0,
+            egui::TextFormat::simple(Icon::font(11.0), palette.secondary),
+        );
+        label.append(
+            "返回主页",
+            5.0,
+            egui::TextFormat::simple(egui::FontId::proportional(13.0), palette.text),
+        );
+        let button = start.button(label);
+        button
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "返回主页"));
+        left = button.rect.right();
+        back = button.clicked();
+    }
+    if custom_frame {
+        let mut end = ui.new_child(
+            UiBuilder::new()
+                .id_salt("title-controls")
+                .max_rect(rect.with_max_x(rect.right() - 14.0))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        end.spacing_mut().item_spacing.x = 4.0;
+        if widgets::window_button(&mut end, Icon::Close, "关闭", palette).clicked() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        }
+        let (icon, title) = if maximized {
+            (Icon::Restore, "还原")
+        } else {
+            (Icon::Maximize, "最大化")
+        };
+        if widgets::window_button(&mut end, icon, title, palette).clicked() {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        }
+        let minimize = widgets::window_button(&mut end, Icon::Minimize, "最小化", palette);
+        if minimize.clicked() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        window_drag(
+            ui,
+            rect.with_min_x(left).with_max_x(minimize.rect.left()),
+            maximized,
+        );
+    }
+    back
+}
+
+fn window_drag(ui: &egui::Ui, region: Rect, maximized: bool) {
+    let drag = ui.interact(region, ui.id().with("window-drag"), Sense::click_and_drag());
+    if drag.double_clicked() {
+        ui.ctx()
+            .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    } else if drag.drag_started() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
 }
 
 #[cfg(windows)]

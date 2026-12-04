@@ -1,27 +1,30 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontFamily, FontId, Frame, Margin, Pos2, Rect, Response,
-    Sense, Stroke, Ui, Vec2,
+    self, Color32, CornerRadius, FontData, FontFamily, FontId, Frame, Margin, Rect, Stroke,
+    StrokeKind, Ui, Vec2,
 };
 
 use crate::settings::{Accent, Theme};
 
-const ICON_FONT: &str = "lucide";
+pub const ICON_FONT: &str = "b-clash-solid";
 const DIGIT_FONT: &str = "barlow-digits";
 const CARD_RADIUS: u8 = 12;
-const CONTROL_RADIUS: u8 = 8;
+pub const CONTROL_RADIUS: u8 = 5;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub shell: Color32,
-    pub toolbar: Color32,
+    pub panel: Color32,
     pub sidebar: Color32,
     pub surface: Color32,
     pub raised: Color32,
     pub line: Color32,
+    pub panel_line: Color32,
     pub text: Color32,
+    pub secondary: Color32,
     pub muted: Color32,
+    pub overlay: Color32,
+    pub nav_active: Color32,
     pub selected: Color32,
     pub accent: Color32,
     pub accent_text: Color32,
@@ -32,15 +35,19 @@ pub struct Palette {
 }
 
 struct Swatches {
-    shell: u32,
-    toolbar: u32,
+    panel: u32,
     sidebar: u32,
     surface: u32,
     raised: u32,
     line: u32,
+    panel_line: u32,
+    menu: u32,
     text: u32,
+    secondary: u32,
     muted: u32,
+    scroll_thumb: u32,
     red: u32,
+    nav: u8,
     selection: f32,
     sheen: Option<u32>,
 }
@@ -49,67 +56,87 @@ impl Swatches {
     fn for_theme(theme: Theme) -> Self {
         match theme {
             Theme::Plain => Self {
-                shell: 0x141414,
-                toolbar: 0x151515,
+                panel: 0x111111,
                 sidebar: 0x171717,
                 surface: 0x161616,
                 raised: 0x212121,
-                line: 0x282828,
+                line: 0x222222,
+                panel_line: 0x282828,
+                menu: 0x1A1A1A,
                 text: 0xDEDEDE,
+                secondary: 0xC8C8C8,
                 muted: 0x8C8C8C,
+                scroll_thumb: 0x343434,
                 red: 0xD66262,
+                nav: 16,
                 selection: 0.20,
                 sheen: None,
             },
             Theme::Dark => Self {
-                shell: 0x0A0A0A,
-                toolbar: 0x0A0A0A,
+                panel: 0x0A0A0A,
                 sidebar: 0x171717,
                 surface: 0x171717,
                 raised: 0x262626,
-                line: 0x282828,
+                line: 0x222222,
+                panel_line: 0x282828,
+                menu: 0x171717,
                 text: 0xFAFAFA,
+                secondary: 0xE5E5E5,
                 muted: 0xA1A1A1,
+                scroll_thumb: 0x404040,
                 red: 0xFF6467,
+                nav: 20,
                 selection: 0.20,
                 sheen: None,
             },
             Theme::Light => Self {
-                shell: 0xFFFFFF,
-                toolbar: 0xFFFFFF,
+                panel: 0xFFFFFF,
                 sidebar: 0xFAFAFA,
                 surface: 0xFFFFFF,
                 raised: 0xF5F5F5,
-                line: 0xE5E5E5,
+                line: 0xEBEBEB,
+                panel_line: 0xE5E5E5,
+                menu: 0xFFFFFF,
                 text: 0x0A0A0A,
+                secondary: 0x262626,
                 muted: 0x737373,
+                scroll_thumb: 0xD4D4D4,
                 red: 0xC82833,
+                nav: 12,
                 selection: 0.14,
                 sheen: None,
             },
             Theme::IridiumDark => Self {
-                shell: 0x12151E,
-                toolbar: 0x0B0D14,
+                panel: 0x12151E,
                 sidebar: 0x14161C,
                 surface: 0x11131B,
                 raised: 0x191921,
                 line: 0x23252E,
+                panel_line: 0x1F1F24,
+                menu: 0x14161C,
                 text: 0xE2E5ED,
+                secondary: 0xD8DBE4,
                 muted: 0x969AA6,
+                scroll_thumb: 0x31313A,
                 red: 0xE86060,
+                nav: 22,
                 selection: 0.28,
                 sheen: Some(0x21263A),
             },
             Theme::IridiumLight => Self {
-                shell: 0xDFDFDF,
-                toolbar: 0xDFDFDF,
+                panel: 0xDFDFDF,
                 sidebar: 0xBEBEBE,
                 surface: 0xE5E5E5,
                 raised: 0xD2D2D2,
-                line: 0xCDCDCD,
+                line: 0xD6D6D6,
+                panel_line: 0xCCCCCC,
+                menu: 0xE9E9E9,
                 text: 0x282828,
+                secondary: 0x373737,
                 muted: 0x646464,
+                scroll_thumb: 0xB2B2B2,
                 red: 0xAD3232,
+                nav: 26,
                 selection: 0.18,
                 sheen: Some(0xF2F2F2),
             },
@@ -133,20 +160,25 @@ impl Palette {
         };
         let raised = rgb(swatches.raised);
         let selected = raised.lerp_to_gamma(accent, swatches.selection);
+        let panel = rgb(swatches.panel);
+        let nav_active = Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), swatches.nav);
         let accent_text = contrast_ink(
             accent.lerp_to_gamma(ink, 0.21),
             ink,
-            [surface, sidebar, selected],
+            [surface, sidebar, panel, selected],
         );
         Self {
-            shell: rgb(swatches.shell),
-            toolbar: rgb(swatches.toolbar),
+            panel,
             sidebar,
             surface,
             raised,
             line: rgb(swatches.line),
+            panel_line: rgb(swatches.panel_line),
             text,
+            secondary: rgb(swatches.secondary),
             muted: rgb(swatches.muted),
+            overlay: ink,
+            nav_active,
             selected,
             accent,
             accent_text,
@@ -157,17 +189,31 @@ impl Palette {
         }
     }
 
-    pub fn paint_content(self, ui: &Ui, rect: Rect) {
+    pub fn paint_panel(self, ui: &Ui, rect: Rect) {
+        let radius = CornerRadius {
+            nw: 14,
+            sw: 14,
+            ..CornerRadius::ZERO
+        };
+        ui.painter().rect_filled(rect, radius, self.panel);
         if let Some(sheen) = self.sheen {
+            let rect = rect.with_min_x(rect.left() + 14.0);
+            let end = sheen.lerp_to_gamma(self.accent, 0.09);
             let mut mesh = egui::Mesh::default();
-            mesh.colored_vertex(rect.left_top(), self.shell);
-            mesh.colored_vertex(rect.right_top(), sheen.lerp_to_gamma(self.accent, 0.09));
-            mesh.colored_vertex(rect.left_bottom(), self.shell);
-            mesh.colored_vertex(rect.right_bottom(), self.shell);
+            mesh.colored_vertex(rect.left_top(), self.panel);
+            mesh.colored_vertex(rect.right_top(), end);
+            mesh.colored_vertex(rect.left_bottom(), self.panel);
+            mesh.colored_vertex(rect.right_bottom(), end);
             mesh.add_triangle(0, 1, 2);
             mesh.add_triangle(2, 1, 3);
             ui.painter().add(egui::Shape::mesh(mesh));
         }
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, self.panel_line),
+            StrokeKind::Inside,
+        );
     }
 
     pub fn card(self, padding: i8) -> Frame {
@@ -184,7 +230,7 @@ fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-fn contrast_ink(color: Color32, ink: Color32, backgrounds: [Color32; 3]) -> Color32 {
+fn contrast_ink(color: Color32, ink: Color32, backgrounds: [Color32; 4]) -> Color32 {
     let backgrounds = backgrounds.map(|color| luminance(color) + 0.05);
     for step in 0..=8 {
         let tint = color.lerp_to_gamma(ink, step as f32 / 8.0);
@@ -207,6 +253,7 @@ pub fn init(ctx: &egui::Context) {
 }
 
 pub fn apply(ctx: &egui::Context, theme: Theme, colors: Palette) {
+    let swatches = Swatches::for_theme(theme);
     let (egui_theme, native_theme) = if theme.is_light() {
         (egui::Theme::Light, egui::SystemTheme::Light)
     } else {
@@ -217,7 +264,7 @@ pub fn apply(ctx: &egui::Context, theme: Theme, colors: Palette) {
     ctx.style_mut_of(egui_theme, |style| {
         style
             .text_styles
-            .insert(egui::TextStyle::Heading, FontId::proportional(19.0));
+            .insert(egui::TextStyle::Heading, FontId::proportional(18.0));
         style
             .text_styles
             .insert(egui::TextStyle::Body, FontId::proportional(13.0));
@@ -227,36 +274,52 @@ pub fn apply(ctx: &egui::Context, theme: Theme, colors: Palette) {
         style
             .text_styles
             .insert(egui::TextStyle::Small, FontId::proportional(11.0));
+        style.animation_time = 0.14;
         style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        style.spacing.button_padding = Vec2::new(10.0, 5.0);
-        style.spacing.interact_size = Vec2::new(30.0, 30.0);
-        style.spacing.scroll.bar_width = 6.0;
-        style.visuals.panel_fill = colors.shell;
-        style.visuals.window_fill = colors.surface;
-        style.visuals.window_stroke = Stroke::new(1.0_f32, colors.line);
+        style.spacing.button_padding = Vec2::new(7.0, 3.0);
+        style.spacing.interact_size = Vec2::new(22.0, 23.0);
+        style.spacing.icon_width = 10.0;
+        style.spacing.scroll = egui::style::ScrollStyle::thin();
+        style.spacing.scroll.bar_width = 4.0;
+        style.spacing.scroll.foreground_color = true;
+        style.visuals.panel_fill = colors.sidebar;
+        style.visuals.window_fill = rgb(swatches.menu);
+        style.visuals.window_stroke = Stroke::new(1.0_f32, colors.panel_line);
         style.visuals.window_corner_radius = CornerRadius::same(CARD_RADIUS);
-        style.visuals.menu_corner_radius = CornerRadius::same(CONTROL_RADIUS);
+        style.visuals.menu_corner_radius = CornerRadius::same(8);
+        style.visuals.widgets.noninteractive.fg_stroke.color = rgb(swatches.scroll_thumb);
+        style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, colors.line);
         style.visuals.extreme_bg_color = colors.raised;
         style.visuals.faint_bg_color = colors.raised;
         style.visuals.override_text_color = Some(colors.text);
         style.visuals.selection.bg_fill = colors.selected;
         style.visuals.selection.stroke = Stroke::new(1.0_f32, colors.accent_text);
-        style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, colors.line);
-        style.visuals.widgets.noninteractive.fg_stroke.color = colors.muted;
         for widget in [
             &mut style.visuals.widgets.inactive,
             &mut style.visuals.widgets.hovered,
             &mut style.visuals.widgets.active,
+            &mut style.visuals.widgets.open,
         ] {
             widget.corner_radius = CornerRadius::same(CONTROL_RADIUS);
-            widget.bg_stroke = Stroke::new(1.0_f32, colors.line);
-            widget.fg_stroke = Stroke::new(1.0_f32, colors.text);
+            widget.bg_stroke =
+                Stroke::new(0.5_f32, colors.raised.lerp_to_gamma(colors.overlay, 0.04));
+            widget.fg_stroke = Stroke::new(1.0_f32, colors.secondary);
             widget.bg_fill = colors.raised;
             widget.weak_bg_fill = colors.raised;
             widget.expansion = 0.0;
         }
-        style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, colors.muted);
-        style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, colors.accent_text);
+        for (widget, lift) in [
+            (&mut style.visuals.widgets.hovered, 0.055),
+            (&mut style.visuals.widgets.active, 0.10),
+            (&mut style.visuals.widgets.open, 0.085),
+        ] {
+            widget.bg_fill = colors.raised.lerp_to_gamma(colors.overlay, lift);
+            widget.weak_bg_fill = widget.bg_fill;
+            widget.bg_stroke.color = colors.raised.lerp_to_gamma(colors.overlay, lift + 0.04);
+            widget.fg_stroke.color = colors.text;
+        }
+        style.visuals.widgets.active.bg_stroke.color = colors.accent_text;
+        style.visuals.popup_shadow.color = Color32::from_black_alpha(70);
     });
 }
 
@@ -312,7 +375,7 @@ fn install_fonts(ctx: &egui::Context) {
     fonts.font_data.insert(
         ICON_FONT.into(),
         Arc::new(FontData::from_static(include_bytes!(
-            "../../assets/fonts/lucide-subset.ttf"
+            "../../assets/fonts/BClashSolid.ttf"
         ))),
     );
     fonts
@@ -340,157 +403,4 @@ pub fn digits(text: impl Into<String>, size: f32, color: Color32) -> egui::RichT
     egui::RichText::new(text)
         .font(FontId::new(size, FontFamily::Name(DIGIT_FONT.into())))
         .color(color)
-}
-
-#[derive(Clone, Copy)]
-pub enum Icon {
-    Proxy,
-    Rules,
-    Logs,
-    Traffic,
-    Options,
-    Search,
-    Folder,
-    External,
-    Download,
-    Minimize,
-    Maximize,
-    Restore,
-    Close,
-}
-
-impl Icon {
-    fn glyph(self) -> char {
-        match self {
-            Self::Proxy => '\u{e53e}',
-            Self::Rules => '\u{e0cc}',
-            Self::Logs => '\u{e181}',
-            Self::Traffic => '\u{e038}',
-            Self::Options => '\u{e154}',
-            Self::Search => '\u{e151}',
-            Self::Folder => '\u{e247}',
-            Self::External => '\u{e0b9}',
-            Self::Download => '\u{e0b2}',
-            Self::Minimize => '\u{e11c}',
-            Self::Maximize => '\u{e167}',
-            Self::Restore => '\u{e09e}',
-            Self::Close => '\u{e1b2}',
-        }
-    }
-
-    pub fn paint(self, ui: &Ui, center: Pos2, size: f32, color: Color32) {
-        ui.painter().text(
-            center,
-            egui::Align2::CENTER_CENTER,
-            self.glyph(),
-            FontId::new(size, FontFamily::Name(ICON_FONT.into())),
-            color,
-        );
-    }
-}
-
-pub fn icon_button(ui: &mut Ui, icon: Icon, title: &str, palette: Palette) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-    button_info(ui, &response, title);
-    let hover = response.hovered() || response.has_focus();
-    let close = matches!(icon, Icon::Close) && hover;
-    if hover {
-        let fill = if close { palette.red } else { palette.raised };
-        ui.painter().rect_filled(rect, CONTROL_RADIUS, fill);
-    }
-    let tint = if close {
-        palette.shell
-    } else if hover {
-        palette.text
-    } else {
-        palette.muted
-    };
-    icon.paint(ui, rect.center(), 13.0, tint);
-    response.on_hover_text(title)
-}
-
-pub fn nav_button(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    active: bool,
-    palette: Palette,
-) -> Response {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
-    button_info(ui, &response, label);
-    let hover = response.hovered() || response.has_focus();
-    let motion = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("nav-hover"), hover, 0.12);
-    let fill = if active {
-        palette.selected
-    } else {
-        palette.sidebar.lerp_to_gamma(palette.raised, motion)
-    };
-    if active || motion > 0.0 {
-        ui.painter().rect_filled(rect, CONTROL_RADIUS, fill);
-    }
-    icon.paint(
-        ui,
-        Pos2::new(rect.left() + 17.0, rect.center().y),
-        16.0,
-        if active {
-            palette.accent_text
-        } else {
-            palette.muted
-        },
-    );
-    ui.painter().text(
-        Pos2::new(rect.left() + 33.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.0),
-        if active || hover {
-            palette.text
-        } else {
-            palette.muted
-        },
-    );
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-pub fn toggle(ui: &mut Ui, value: &mut bool, label: &str, palette: Palette) -> Response {
-    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(34.0, 20.0), Sense::click());
-    if response.clicked() {
-        *value = !*value;
-        response.mark_changed();
-    }
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, label)
-    });
-    let amount = ui.ctx().animate_bool_with_time(response.id, *value, 0.12);
-    let fill = palette.raised.lerp_to_gamma(palette.accent, amount);
-    let border = if response.hovered() || response.has_focus() {
-        palette.accent_text
-    } else {
-        palette.line
-    };
-    ui.painter().rect(
-        rect,
-        10.0,
-        fill,
-        Stroke::new(1.0_f32, border),
-        egui::StrokeKind::Inside,
-    );
-    let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), amount);
-    let knob = if luminance(fill) < 0.179 {
-        Color32::WHITE
-    } else {
-        rgb(0x262626)
-    };
-    ui.painter()
-        .circle_filled(Pos2::new(x, rect.center().y), 6.0, knob);
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn button_info(ui: &Ui, response: &Response, label: &str) {
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
 }

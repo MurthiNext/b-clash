@@ -1,6 +1,9 @@
 use std::{io, path::Path};
 
-use eframe::egui::{self, Align, Button, Label, Layout, ProgressBar, RichText, Sense, Ui, Vec2};
+use eframe::egui::{
+    self, Align, Button, Color32, Label, Layout, Margin, ProgressBar, Rect, RichText, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+};
 
 use crate::{
     core::{Action, Managed},
@@ -8,14 +11,135 @@ use crate::{
     settings::{Accent, Preferences, Settings, Theme},
 };
 
-use super::theme::{self, Icon, Palette};
+use super::{
+    theme::{self, Palette},
+    widgets::{self, Icon, Transition},
+};
+
+const ROW_HEIGHT: f32 = 40.0;
+const SELECT_WIDTH: f32 = 180.0;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+enum Section {
+    #[default]
+    Appearance,
+    Theme,
+    Window,
+    Core,
+    Files,
+}
+
+impl Section {
+    const ALL: [Self; 5] = [
+        Self::Appearance,
+        Self::Theme,
+        Self::Window,
+        Self::Core,
+        Self::Files,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => "外观",
+            Self::Theme => "主题",
+            Self::Window => "窗口",
+            Self::Core => "内核",
+            Self::Files => "文件",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Appearance => Icon::Appearance,
+            Self::Theme => Icon::Theme,
+            Self::Window => Icon::Maximize,
+            Self::Core => Icon::Core,
+            Self::Files => Icon::Folder,
+        }
+    }
+
+    fn rows(self) -> &'static [Entry] {
+        match self {
+            Self::Appearance => &[Entry::Accent, Entry::Zoom],
+            Self::Theme => &[Entry::Theme],
+            Self::Window => &[Entry::RememberSize, Entry::SystemFrame],
+            Self::Core => &[Entry::Core],
+            Self::Files => &[Entry::Config, Entry::ConfigDirectory, Entry::WorkDirectory],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Entry {
+    Accent,
+    Zoom,
+    Theme,
+    RememberSize,
+    SystemFrame,
+    Core,
+    Config,
+    ConfigDirectory,
+    WorkDirectory,
+}
+
+impl Entry {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Accent => "主题色",
+            Self::Zoom => "界面缩放",
+            Self::Theme => "主题",
+            Self::RememberSize => "记住窗口大小",
+            Self::SystemFrame => "使用系统窗口边框",
+            Self::Core => "mihomo 内核",
+            Self::Config => "mihomo 配置文件",
+            Self::ConfigDirectory => "配置目录",
+            Self::WorkDirectory => "内核工作目录",
+        }
+    }
+
+    fn keywords(self) -> &'static str {
+        match self {
+            Self::Accent => "颜色 强调色 调色板 恢复默认 accent",
+            Self::Zoom => "比例 dpi scale zoom",
+            Self::Theme => "简约 深色 浅色 iridium dark light",
+            Self::RememberSize => "保存 尺寸 最大化",
+            Self::SystemFrame => "标题栏 原生 关闭 最大化",
+            Self::Core => "重启 启动 停止 重试 取消 版本 加载配置 控制器",
+            Self::Config => "config.yaml yaml 编辑",
+            Self::ConfigDirectory => "配置文件夹 打开",
+            Self::WorkDirectory => "工作文件夹 打开",
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Options {
+    section: Section,
+    query: String,
+    transition: Transition,
+    reveal: Option<Reveal>,
     error: Option<String>,
 }
 
+struct Reveal {
+    entry: Entry,
+    started: Option<f64>,
+}
+
 impl Options {
+    pub fn enter(&mut self, core: bool) {
+        self.query.clear();
+        self.reveal = None;
+        self.transition = Transition::default();
+        if core {
+            self.section = Section::Core;
+        }
+    }
+
+    pub fn searching(&self) -> bool {
+        !self.query.is_empty()
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -24,190 +148,407 @@ impl Options {
         managed: &Managed,
         preferences: &mut Preferences,
     ) {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                appearance(ui, colors, &mut preferences.values);
-                ui.add_space(8.0);
-                window_settings(ui, colors, &mut preferences.values);
+        let rail_width = (ui.available_width() * 0.32).clamp(100.0, 140.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            let height = ui.available_height();
+            ui.allocate_ui_with_layout(
+                Vec2::new(rail_width, height),
+                Layout::top_down(Align::Min),
+                |ui| self.rail(ui, colors, rail_width),
+            );
+            ui.vertical(|ui| self.content(ui, colors, data, managed, preferences));
+        });
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut Ui,
+        colors: Palette,
+        data: &Dashboard,
+        managed: &Managed,
+        preferences: &mut Preferences,
+    ) {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if !self.query.trim().is_empty() {
+            let result = scroll
+                .id_salt("settings-results")
+                .show(ui, |ui| results(ui, colors, &self.query))
+                .inner;
+            if let Some((section, entry)) = result {
+                self.open(ui.ctx(), section);
+                self.reveal = Some(Reveal {
+                    entry,
+                    started: None,
+                });
+            }
+            return;
+        }
+
+        let Self {
+            transition,
+            section,
+            reveal,
+            error,
+            ..
+        } = self;
+        scroll.id_salt(*section).show(ui, |ui| {
+            transition.show(ui, |ui| {
+                if *section == Section::Core {
+                    let rect = core_card(ui, colors, data, managed, error);
+                    highlight(ui, colors, reveal, Entry::Core, rect);
+                } else {
+                    let rows = section.rows();
+                    colors
+                        .card(0)
+                        .inner_margin(Margin::symmetric(12, 0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (index, &entry) in rows.iter().enumerate() {
+                                let rect = render_row(
+                                    ui,
+                                    colors,
+                                    entry,
+                                    &mut preferences.values,
+                                    managed,
+                                    error,
+                                );
+                                highlight(ui, colors, reveal, entry, rect);
+                                if index + 1 < rows.len() {
+                                    ui.painter().hline(
+                                        rect.x_range(),
+                                        rect.bottom(),
+                                        Stroke::new(1.0_f32, colors.line),
+                                    );
+                                }
+                            }
+                        });
+                }
                 if let Some(error) = preferences.error() {
                     ui.label(RichText::new(error).size(12.0).color(colors.red));
                 }
-                ui.add_space(8.0);
-                section(ui, colors, "内核", |ui| {
+                if matches!(*section, Section::Core | Section::Files)
+                    && let Some(error) = error
+                {
+                    ui.label(RichText::new(error.as_str()).size(12.0).color(colors.red));
+                }
+            });
+        });
+    }
+
+    fn rail(&mut self, ui: &mut Ui, colors: Palette, width: f32) {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let search = widgets::search(ui, colors, &mut self.query, "搜索选项", width);
+        if self.searching()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.query.clear();
+            search.surrender_focus();
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("settings-rail")
+            .show(ui, |ui| {
+                for (caption, sections) in [
+                    ("应用选项", &Section::ALL[..3]),
+                    ("mihomo", &Section::ALL[3..]),
+                ] {
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("mihomo").size(15.0).strong());
-                        if let Some(version) = &data.version.value {
-                            ui.label(theme::digits(&version.version, 14.0, colors.muted));
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            status(ui, colors, data)
-                        });
+                        ui.add_space(8.0);
+                        widgets::caption(ui, caption, colors);
                     });
-                    stage(ui, colors, data);
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if matches!(data.core, CoreStatus::Starting | CoreStatus::Running) {
-                            if ui.button("重启并加载配置").clicked() {
-                                self.request(managed, Action::Start);
-                            }
-                            if ui.button("停止").clicked() {
-                                self.request(managed, Action::Stop);
-                            }
-                        } else if matches!(data.core, CoreStatus::Failed(_) | CoreStatus::Stopped) {
-                            let label = if matches!(data.core, CoreStatus::Stopped) {
-                                "启动"
-                            } else {
-                                "重试"
-                            };
-                            if ui
-                                .add(
-                                    Button::new(RichText::new(label).color(colors.accent_text))
-                                        .fill(colors.selected),
-                                )
-                                .clicked()
-                            {
-                                self.request(managed, Action::Start);
-                            }
-                        } else if matches!(
-                            data.core,
-                            CoreStatus::Preparing | CoreStatus::Downloading { .. }
-                        ) && ui.button("取消").clicked()
+                    for &section in sections {
+                        let active = self.section == section && self.query.trim().is_empty();
+                        if widgets::list_item(
+                            ui,
+                            Some(section.icon()),
+                            section.title(),
+                            active,
+                            colors,
+                        )
+                        .clicked()
                         {
-                            self.request(managed, Action::Stop);
+                            self.open(ui.ctx(), section);
                         }
-                    });
-                });
-                ui.add_space(8.0);
-                section(ui, colors, "文件", |ui| {
-                    if file_row(
-                        ui,
-                        colors,
-                        "mihomo 配置文件",
-                        &managed.paths.config,
-                        Icon::External,
-                        "编辑",
-                    ) {
-                        self.error = open_path(&managed.paths.config, true).err();
                     }
-                    ui.separator();
-                    if file_row(
-                        ui,
-                        colors,
-                        "配置目录",
-                        &managed.paths.config_dir,
-                        Icon::Folder,
-                        "打开",
-                    ) {
-                        self.error = open_path(&managed.paths.config_dir, false).err();
-                    }
-                    ui.separator();
-                    if file_row(
-                        ui,
-                        colors,
-                        "内核工作目录",
-                        &managed.paths.work,
-                        Icon::Folder,
-                        "打开",
-                    ) {
-                        self.error = open_path(&managed.paths.work, false).err();
-                    }
-                });
-                if let Some(error) = &self.error {
-                    ui.label(RichText::new(error).size(12.0).color(colors.red));
                 }
             });
     }
 
-    fn request(&mut self, managed: &Managed, action: Action) {
-        self.error = if managed.request(action) {
-            None
-        } else {
-            Some("正在处理内核操作".into())
-        };
+    fn open(&mut self, ctx: &egui::Context, section: Section) {
+        if self.section != section || self.searching() {
+            self.transition.start(ctx);
+            egui::Popup::close_all(ctx);
+        }
+        self.section = section;
+        self.query.clear();
+        self.reveal = None;
     }
 }
 
-fn appearance(ui: &mut Ui, colors: Palette, settings: &mut Settings) {
-    section(ui, colors, "外观", |ui| {
-        setting_row(ui, "主题", |ui| {
-            egui::ComboBox::from_id_salt("theme")
-                .width(142.0)
-                .selected_text(settings.theme.label())
-                .show_ui(ui, |ui| {
-                    for theme in Theme::ALL {
-                        let preview = Palette::new(theme, settings.accent);
-                        ui.horizontal(|ui| {
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::new(18.0, 13.0), Sense::hover());
-                            ui.painter().rect_filled(rect, 3.0, preview.shell);
-                            ui.painter().rect_stroke(
-                                rect,
-                                3.0,
-                                egui::Stroke::new(1.0_f32, preview.line),
-                                egui::StrokeKind::Inside,
-                            );
-                            ui.painter()
-                                .circle_filled(rect.center(), 2.7, preview.accent_text);
-                            ui.selectable_value(&mut settings.theme, theme, theme.label());
-                        });
-                    }
-                });
-        });
-        ui.separator();
-        setting_row(ui, "主题色", |ui| {
-            ui.color_edit_button_srgb(&mut settings.accent.0)
-                .on_hover_text("选择主题色");
-            ui.label(
-                RichText::new(String::from(settings.accent))
-                    .monospace()
-                    .size(11.0)
-                    .color(colors.muted),
-            );
-            if ui
-                .add_enabled(
-                    settings.accent != Accent::default(),
-                    Button::new("恢复默认"),
-                )
-                .clicked()
-            {
-                settings.accent = Accent::default();
+fn results(ui: &mut Ui, colors: Palette, query: &str) -> Option<(Section, Entry)> {
+    let query = query.to_lowercase();
+    let mut found = false;
+    let mut result = None;
+    for section in Section::ALL {
+        let matches: Vec<_> = section
+            .rows()
+            .iter()
+            .copied()
+            .filter(|entry| {
+                query.split_whitespace().all(|word| {
+                    section.title().contains(word)
+                        || entry.title().contains(word)
+                        || entry.keywords().contains(word)
+                })
+            })
+            .collect();
+        if matches.is_empty() {
+            continue;
+        }
+        if found {
+            ui.add_space(12.0);
+        }
+        found = true;
+        widgets::caption(ui, section.title(), colors);
+        colors.card(4).show(ui, |ui| {
+            for entry in matches {
+                if widgets::list_item(ui, Some(section.icon()), entry.title(), false, colors)
+                    .clicked()
+                {
+                    result = Some((section, entry));
+                }
             }
         });
-        ui.separator();
-        setting_row(ui, "界面缩放", |ui| {
-            egui::ComboBox::from_id_salt("zoom")
-                .width(142.0)
-                .selected_text(format!("{}%", settings.zoom))
-                .show_ui(ui, |ui| {
-                    for zoom in Settings::ZOOMS {
-                        ui.selectable_value(&mut settings.zoom, zoom, format!("{zoom}%"));
-                    }
+    }
+    if !found {
+        colors.card(14).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("没有匹配的选项").color(colors.muted));
+        });
+    }
+    result
+}
+
+fn highlight(ui: &Ui, colors: Palette, reveal: &mut Option<Reveal>, entry: Entry, rect: Rect) {
+    let Some(target) = reveal.as_mut().filter(|target| target.entry == entry) else {
+        return;
+    };
+    let now = ui.input(|input| input.time);
+    let started = *target.started.get_or_insert_with(|| {
+        ui.scroll_to_rect(rect, None);
+        now
+    });
+    let opacity = (1.0 - ((now - started - 0.45) / 0.65).clamp(0.0, 1.0)) as f32;
+    if opacity == 0.0 {
+        *reveal = None;
+        return;
+    }
+    ui.painter().rect_stroke(
+        rect.shrink(1.0),
+        6,
+        Stroke::new(1.0_f32, colors.accent_text.gamma_multiply(opacity * 0.75)),
+        StrokeKind::Inside,
+    );
+    ui.ctx().request_repaint();
+}
+
+fn render_row(
+    ui: &mut Ui,
+    colors: Palette,
+    entry: Entry,
+    settings: &mut Settings,
+    managed: &Managed,
+    error: &mut Option<String>,
+) -> Rect {
+    let label = entry.title();
+    match entry {
+        Entry::Accent => setting_row(ui, entry, |ui| {
+            accent_picker(ui, colors, label, &mut settings.accent);
+        }),
+        Entry::Zoom => setting_row(ui, entry, |ui| {
+            widgets::select(
+                "zoom",
+                format!("{}%", settings.zoom),
+                SELECT_WIDTH.min(ui.available_width()),
+                colors,
+            )
+            .show_ui(ui, |ui| {
+                for zoom in Settings::ZOOMS {
+                    ui.selectable_value(&mut settings.zoom, zoom, format!("{zoom}%"));
+                }
+            });
+        }),
+        Entry::Theme => setting_row(ui, entry, |ui| theme_picker(ui, colors, settings)),
+        Entry::RememberSize => {
+            widgets::toggle_row(ui, &mut settings.remember_window, label, ROW_HEIGHT, colors)
+        }
+        Entry::SystemFrame => {
+            widgets::toggle_row(ui, &mut settings.system_frame, label, ROW_HEIGHT, colors)
+        }
+        Entry::Config | Entry::ConfigDirectory | Entry::WorkDirectory => {
+            setting_row(ui, entry, |ui| {
+                let (path, edit) = match entry {
+                    Entry::Config => (&managed.paths.config, true),
+                    Entry::ConfigDirectory => (&managed.paths.config_dir, false),
+                    _ => (&managed.paths.work, false),
+                };
+                if file_control(ui, colors, path, edit) {
+                    *error = open_path(path, edit).err();
+                }
+            })
+        }
+        Entry::Core => unreachable!(),
+    }
+}
+
+fn setting_row(ui: &mut Ui, entry: Entry, control: impl FnOnce(&mut Ui)) -> Rect {
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::hover());
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .id_salt(entry)
+            .max_rect(rect.with_min_x(rect.left() + 2.0))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row.add(Label::new(entry.title()).truncate().selectable(false));
+    row.with_layout(Layout::right_to_left(Align::Center), control);
+    rect
+}
+
+fn theme_picker(ui: &mut Ui, colors: Palette, settings: &mut Settings) {
+    widgets::centered_choice(
+        ui,
+        Entry::Theme.title(),
+        settings.theme.label(),
+        SELECT_WIDTH,
+        colors,
+        |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().button_padding.x = 12.0;
+            for theme in Theme::ALL {
+                let selected = settings.theme == theme;
+                let tint = if selected { colors.text } else { colors.muted };
+                let response = ui.add(
+                    Button::new(RichText::new(theme.label()).color(tint))
+                        .min_size(Vec2::new(ui.available_width(), 28.0))
+                        .frame_when_inactive(false)
+                        .corner_radius(8)
+                        .fill(colors.raised)
+                        .stroke(Stroke::NONE),
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel,
+                        ui.is_enabled(),
+                        selected,
+                        theme.label(),
+                    )
                 });
-        });
-    });
+                if response.clicked() {
+                    settings.theme = theme;
+                    ui.close();
+                }
+            }
+        },
+    );
 }
 
-fn window_settings(ui: &mut Ui, colors: Palette, settings: &mut Settings) {
-    section(ui, colors, "窗口", |ui| {
-        let label = "记住窗口大小";
-        setting_row(ui, label, |ui| {
-            theme::toggle(ui, &mut settings.remember_window, label, colors);
+fn accent_picker(ui: &mut Ui, colors: Palette, label: &str, accent: &mut Accent) {
+    let [r, g, b] = accent.0;
+    let mut color = Color32::from_rgb(r, g, b);
+    let response = widgets::swatch(ui, label, color, colors);
+    egui::Popup::from_toggle_button_response(&response)
+        .gap(5.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if egui::color_picker::color_picker_color32(
+                ui,
+                &mut color,
+                egui::color_picker::Alpha::Opaque,
+            ) {
+                accent.0 = [color.r(), color.g(), color.b()];
+            }
+            ui.horizontal(|ui| {
+                if ui.button("复制色值").clicked() {
+                    ui.ctx().copy_text(String::from(*accent));
+                }
+                if ui
+                    .add_enabled(*accent != Accent::default(), Button::new("恢复默认"))
+                    .clicked()
+                {
+                    *accent = Accent::default();
+                }
+            });
         });
-        ui.separator();
-        let label = "使用系统窗口边框";
-        setting_row(ui, label, |ui| {
-            theme::toggle(ui, &mut settings.system_frame, label, colors);
-        });
-    });
+    response.on_hover_text(format!("选择主题色 · {}", String::from(*accent)));
 }
 
-fn setting_row(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(28.0);
-        ui.label(label);
-        ui.with_layout(Layout::right_to_left(Align::Center), control);
-    });
+fn core_card(
+    ui: &mut Ui,
+    colors: Palette,
+    data: &Dashboard,
+    managed: &Managed,
+    error: &mut Option<String>,
+) -> Rect {
+    colors
+        .card(14)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                Icon::Core.paint(ui, rect.center(), 13.0, colors.muted);
+                ui.label(RichText::new("mihomo").size(14.5));
+                if let Some(version) = &data.version.value {
+                    ui.label(theme::digits(&version.version, 14.0, colors.muted));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    status(ui, colors, data)
+                });
+            });
+            stage(ui, colors, data);
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                let action = match data.core {
+                    CoreStatus::Starting | CoreStatus::Running => {
+                        if ui.button("重启并加载配置").clicked() {
+                            Some(Action::Start)
+                        } else if ui.button("停止").clicked() {
+                            Some(Action::Stop)
+                        } else {
+                            None
+                        }
+                    }
+                    CoreStatus::Failed(_) | CoreStatus::Stopped => {
+                        let label = if matches!(data.core, CoreStatus::Stopped) {
+                            "启动"
+                        } else {
+                            "重试"
+                        };
+                        ui.add(
+                            Button::new(RichText::new(label).color(colors.accent_text))
+                                .fill(colors.selected),
+                        )
+                        .clicked()
+                        .then_some(Action::Start)
+                    }
+                    CoreStatus::Preparing | CoreStatus::Downloading { .. } => {
+                        ui.button("取消").clicked().then_some(Action::Stop)
+                    }
+                    CoreStatus::Stopping => None,
+                };
+                if let Some(action) = action {
+                    *error = (!managed.request(action)).then(|| "正在处理内核操作".into());
+                }
+            });
+        })
+        .response
+        .rect
 }
 
 pub fn status(ui: &mut Ui, colors: Palette, data: &Dashboard) {
@@ -260,7 +601,7 @@ pub fn welcome(ui: &mut Ui, colors: Palette, data: &Dashboard) -> bool {
             ui.add_space(4.0);
             stage(ui, colors, data);
             ui.add_space(4.0);
-            ui.button("打开选项").clicked()
+            ui.button("查看内核").clicked()
         })
         .inner
 }
@@ -303,43 +644,32 @@ fn stage(ui: &mut Ui, colors: Palette, data: &Dashboard) {
     }
 }
 
-fn section(ui: &mut Ui, colors: Palette, title: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(title).size(12.0).color(colors.muted));
-    colors.card(13).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        add(ui);
-    });
-}
-
-fn file_row(
-    ui: &mut Ui,
-    colors: Palette,
-    label: &str,
-    path: &Path,
-    icon: Icon,
-    button: &str,
-) -> bool {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(19.0), Sense::hover());
-        icon.paint(ui, rect.center(), 16.0, colors.muted);
-        ui.label(label);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let clicked = ui.button(button).clicked();
-            let display = path.to_string_lossy();
-            ui.add(
-                Label::new(
-                    RichText::new(display.as_ref())
-                        .size(12.0)
-                        .color(colors.muted),
-                )
-                .truncate(),
-            )
-            .on_hover_text(display.as_ref());
-            clicked
-        })
-        .inner
-    })
-    .inner
+fn file_control(ui: &mut Ui, colors: Palette, path: &Path, edit: bool) -> bool {
+    let label = if edit { "编辑" } else { "打开" };
+    let icon = if edit { Icon::External } else { Icon::Folder };
+    let mut text = egui::text::LayoutJob::default();
+    text.append(
+        &icon.glyph().to_string(),
+        0.0,
+        egui::TextFormat::simple(Icon::font(10.0), colors.muted),
+    );
+    text.append(
+        label,
+        5.0,
+        egui::TextFormat::simple(egui::FontId::proportional(13.0), colors.secondary),
+    );
+    let clicked = ui.button(text).clicked();
+    let display = path.to_string_lossy();
+    ui.add(
+        Label::new(
+            RichText::new(display.as_ref())
+                .size(12.0)
+                .color(colors.muted),
+        )
+        .truncate(),
+    )
+    .on_hover_text(display.as_ref());
+    clicked
 }
 
 fn open_path(path: &Path, edit: bool) -> Result<(), String> {

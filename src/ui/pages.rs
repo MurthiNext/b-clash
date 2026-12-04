@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use eframe::egui::{
-    self, Align, Button, Color32, Label, Layout, Pos2, RichText, Sense, Stroke, TextEdit, Ui, Vec2,
+    self, Align, Button, Color32, Label, Layout, Pos2, RichText, Sense, Stroke, Ui, Vec2,
 };
 use egui_extras::{Column, TableBuilder, TableRow};
 use tokio::sync::mpsc;
@@ -11,7 +11,10 @@ use crate::{
     model::{Connection, Dashboard, Feed, LOG_LIMIT, Proxy, Rules, TRAFFIC_SAMPLES, Traffic},
 };
 
-use super::theme::{self, Icon, Palette};
+use super::{
+    theme::{self, Palette},
+    widgets,
+};
 
 #[derive(Default)]
 pub struct Pages {
@@ -60,20 +63,20 @@ impl Pages {
             self.group.clone_from(groups[0].0);
         }
         let height = ui.available_height();
+        let group_width = (ui.available_width() * 0.32).clamp(104.0, 176.0);
         ui.horizontal_top(|ui| {
-            palette_column(ui, colors, 166.0, height, |ui| {
+            palette_column(ui, colors, group_width, height, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("策略组").strong());
-                    ui.label(
-                        RichText::new(groups.len().to_string())
-                            .size(12.0)
-                            .color(colors.muted),
-                    );
+                    widgets::caption(ui, "策略组", colors);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(theme::digits(groups.len().to_string(), 12.0, colors.muted));
+                    });
                 });
                 ui.separator();
                 egui::ScrollArea::vertical().id_salt("groups").show_rows(
                     ui,
-                    32.0,
+                    30.0,
                     groups.len(),
                     |ui, rows| {
                         for (name, group) in &groups[rows] {
@@ -83,11 +86,7 @@ impl Pages {
                             } else {
                                 &group.now
                             };
-                            let button =
-                                Button::selectable(active, RichText::new(name.as_str()).size(13.0))
-                                    .truncate();
-                            if ui
-                                .add_sized([ui.available_width(), 32.0], button)
+                            if widgets::list_item(ui, None, name, active, colors)
                                 .on_hover_text(caption)
                                 .clicked()
                             {
@@ -104,7 +103,8 @@ impl Pages {
             let width = ui.available_width();
             palette_column(ui, colors, width, height, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&self.group).size(16.0).strong());
+                    ui.add(Label::new(RichText::new(&self.group).size(15.0)).truncate())
+                        .on_hover_text(&self.group);
                     pill(ui, colors, &group.kind, colors.muted);
                 });
                 ui.horizontal(|ui| {
@@ -117,7 +117,19 @@ impl Pages {
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    search(ui, colors, &mut self.member_search, "搜索组内节点…");
+                    let reserved = if group.automatic() && !group.fixed.is_empty() {
+                        86.0
+                    } else {
+                        0.0
+                    };
+                    let search_width = (ui.available_width() - reserved).clamp(112.0, 205.0);
+                    widgets::search(
+                        ui,
+                        colors,
+                        &mut self.member_search,
+                        "搜索组内节点…",
+                        search_width,
+                    );
                     if group.automatic()
                         && !group.fixed.is_empty()
                         && ui
@@ -224,7 +236,7 @@ impl Pages {
             .filter(|(_, rule)| matches(&query, &[&rule.kind, &rule.payload, &rule.proxy]))
             .collect();
         ui.horizontal(|ui| {
-            search(ui, colors, &mut self.rule_search, "搜索规则或策略…");
+            widgets::search(ui, colors, &mut self.rule_search, "搜索规则或策略…", 205.0);
             counter(ui, colors, shown.len(), rules.rules.len());
         });
         if shown.is_empty() {
@@ -279,14 +291,12 @@ impl Pages {
             return;
         };
         ui.horizontal(|ui| {
-            search(ui, colors, &mut self.log_search, "搜索日志…");
-            egui::ComboBox::from_id_salt("log-level")
-                .selected_text(self.log_level.label())
-                .show_ui(ui, |ui| {
-                    for level in LogLevel::ALL {
-                        ui.selectable_value(&mut self.log_level, level, level.label());
-                    }
-                });
+            widgets::search(ui, colors, &mut self.log_search, "搜索日志…", 205.0);
+            widgets::select("log-level", self.log_level.label(), 100.0, colors).show_ui(ui, |ui| {
+                for level in LogLevel::ALL {
+                    ui.selectable_value(&mut self.log_level, level, level.label());
+                }
+            });
             if ui
                 .add_enabled(!logs.is_empty(), Button::new("清空显示"))
                 .clicked()
@@ -302,13 +312,10 @@ impl Pages {
                     && matches(&query, &[&log.message])
             })
             .collect();
-        ui.label(
-            RichText::new(format!(
-                "显示 {} 条 · 最多保留最近 {LOG_LIMIT} 条",
-                shown.len()
-            ))
-            .size(12.0)
-            .color(colors.muted),
+        widgets::caption(
+            ui,
+            &format!("显示 {} 条 · 最多保留最近 {LOG_LIMIT} 条", shown.len()),
+            colors,
         );
         if shown.is_empty() {
             empty(
@@ -374,10 +381,10 @@ impl Pages {
             );
             colors.card(10).show(&mut uis[2], |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("活跃连接").size(12.0).color(colors.muted));
+                widgets::caption(ui, "活跃连接", colors);
                 let active = totals.map_or("—".into(), |data| data.connections.len().to_string());
                 ui.label(theme::digits(active, 24.0, colors.text));
-                ui.label(RichText::new("每秒刷新").size(11.0).color(colors.muted));
+                widgets::caption(ui, "每秒刷新", colors);
             });
         });
         colors
@@ -395,11 +402,12 @@ impl Pages {
         };
         ui.horizontal(|ui| {
             ui.label(RichText::new("连接走向").strong());
-            search(
+            widgets::search(
                 ui,
                 colors,
                 &mut self.connection_search,
                 "搜索目标、进程或代理…",
+                205.0,
             );
         });
         let query = self.connection_search.trim().to_lowercase();
@@ -530,9 +538,9 @@ fn table<'a>(
     let body = trailing.iter().fold(body, |body, width| {
         body.column(Column::exact(*width).clip(true))
     });
-    body.header(27.0, |mut row| {
+    body.header(26.0, |mut row| {
         for header in headers {
-            cell(&mut row, header, colors.muted);
+            row.col(|ui| widgets::caption(ui, header, colors));
         }
     })
 }
@@ -573,26 +581,6 @@ fn delay(node: Option<&Proxy>, group: &Proxy, colors: Palette) -> (String, Color
     }
 }
 
-fn search(ui: &mut Ui, colors: Palette, query: &mut String, hint: &str) {
-    let search = ui.add_sized(
-        [205.0_f32.min(ui.available_width()), 30.0],
-        TextEdit::singleline(query)
-            .hint_text(hint)
-            .margin(egui::Margin {
-                left: 30,
-                right: 8,
-                top: 4,
-                bottom: 4,
-            }),
-    );
-    Icon::Search.paint(
-        ui,
-        Pos2::new(search.rect.left() + 15.0, search.rect.center().y),
-        14.0,
-        colors.muted,
-    );
-}
-
 fn matches(query: &str, values: &[&str]) -> bool {
     query.is_empty()
         || values
@@ -601,17 +589,17 @@ fn matches(query: &str, values: &[&str]) -> bool {
 }
 
 fn counter(ui: &mut Ui, colors: Palette, shown: usize, total: usize) {
-    ui.label(
-        RichText::new(format!("{shown} / {total}"))
-            .size(12.0)
-            .color(colors.muted),
-    );
+    ui.label(theme::digits(
+        format!("{shown} / {total}"),
+        12.0,
+        colors.muted,
+    ));
 }
 
 fn pill(ui: &mut Ui, colors: Palette, text: &str, tint: Color32) {
     egui::Frame::new()
         .fill(colors.raised)
-        .corner_radius(8)
+        .corner_radius(6)
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(11.0).color(tint));
@@ -658,15 +646,11 @@ fn metric(
 ) {
     colors.card(10).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.label(RichText::new(title).size(12.0).color(colors.muted));
+        widgets::caption(ui, title, colors);
         let rate = rate.map_or("—".into(), |rate| format!("{}/s", bytes(rate)));
         ui.label(theme::digits(rate, 24.0, tint));
         let total = total.map_or("—".into(), bytes);
-        ui.label(
-            RichText::new(format!("累计 {total}"))
-                .size(11.0)
-                .color(colors.muted),
-        );
+        widgets::caption(ui, &format!("累计 {total}"), colors);
     });
 }
 
@@ -682,8 +666,15 @@ fn bytes(size: u64) -> String {
 
 fn chart(ui: &mut Ui, colors: Palette, history: Option<&VecDeque<Traffic>>) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("实时速率").strong());
-        ui.label(RichText::new("最近 60 秒").size(12.0).color(colors.muted));
+        ui.label("实时速率");
+        widgets::caption(ui, "最近 60 秒", colors);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            for (label, tint) in [("上传", colors.green), ("下载", colors.accent_text)] {
+                ui.label(RichText::new(label).size(11.0).color(colors.muted));
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.0, tint);
+            }
+        });
     });
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 75.0), Sense::hover());
     let graph = egui::Rect::from_min_max(
