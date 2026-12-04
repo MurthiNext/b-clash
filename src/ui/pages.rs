@@ -11,7 +11,7 @@ use crate::{
     model::{Connection, Dashboard, Feed, LOG_LIMIT, Proxy, Rules, TRAFFIC_SAMPLES, Traffic},
 };
 
-use super::theme::{self, ACCENT, Icon, Palette};
+use super::theme::{self, Icon, Palette};
 
 #[derive(Default)]
 pub struct Pages {
@@ -182,7 +182,7 @@ impl Pages {
                             } else {
                                 ""
                             };
-                            cell(&mut row, status, colors.blue);
+                            cell(&mut row, status, colors.accent_text);
                             if can_switch
                                 && row
                                     .response()
@@ -331,7 +331,7 @@ impl Pages {
                     let tint = match LogLevel::of(&log.level) {
                         LogLevel::Warn => colors.orange,
                         LogLevel::Error => colors.red,
-                        LogLevel::Info => colors.blue,
+                        LogLevel::Info => colors.accent_text,
                         _ => colors.muted,
                     };
                     cell(&mut row, &log.level.to_uppercase(), tint);
@@ -361,7 +361,7 @@ impl Pages {
                 last.map(|s| s.down),
                 last.and_then(|s| s.down_total)
                     .or(totals.map(|s| s.download_total)),
-                colors.blue,
+                colors.accent_text,
             );
             metric(
                 &mut uis[1],
@@ -445,7 +445,7 @@ impl Pages {
                         row.set_overline(true);
                         let connection = shown[row.index()];
                         cell(&mut row, &connection.metadata.destination(), colors.text);
-                        cell(&mut row, &connection.route(), colors.blue);
+                        cell(&mut row, &connection.route(), colors.accent_text);
                         cell(&mut row, &connection.matched_rule(), colors.muted);
                         cell(&mut row, &bytes(connection.download), colors.text);
                         cell(&mut row, &bytes(connection.upload), colors.text);
@@ -712,7 +712,10 @@ fn chart(ui: &mut Ui, colors: Palette, history: Option<&VecDeque<Traffic>>) {
         .unwrap_or(0)
         .max(1);
     let first = TRAFFIC_SAMPLES - history.len();
-    for (measure, tint) in [(down as fn(&Traffic) -> u64, ACCENT), (up, colors.green)] {
+    for (measure, tint) in [
+        (down as fn(&Traffic) -> u64, colors.accent_text),
+        (up, colors.green),
+    ] {
         let points: Vec<_> = history
             .iter()
             .enumerate()

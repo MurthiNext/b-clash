@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontFamily, FontId, Frame, Margin, Pos2, Response,
+    self, Color32, CornerRadius, FontData, FontFamily, FontId, Frame, Margin, Pos2, Rect, Response,
     Sense, Stroke, Ui, Vec2,
 };
 
-pub const ACCENT: Color32 = Color32::from_rgb(79, 125, 255);
+use crate::settings::{Accent, Theme};
+
 const ICON_FONT: &str = "lucide";
 const DIGIT_FONT: &str = "barlow-digits";
 const CARD_RADIUS: u8 = 12;
@@ -14,6 +15,7 @@ const CONTROL_RADIUS: u8 = 8;
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub shell: Color32,
+    pub toolbar: Color32,
     pub sidebar: Color32,
     pub surface: Color32,
     pub raised: Color32,
@@ -21,50 +23,151 @@ pub struct Palette {
     pub text: Color32,
     pub muted: Color32,
     pub selected: Color32,
-    pub blue: Color32,
+    pub accent: Color32,
+    pub accent_text: Color32,
     pub green: Color32,
     pub orange: Color32,
     pub red: Color32,
+    sheen: Option<Color32>,
+}
+
+struct Swatches {
+    shell: u32,
+    toolbar: u32,
+    sidebar: u32,
+    surface: u32,
+    raised: u32,
+    line: u32,
+    text: u32,
+    muted: u32,
+    red: u32,
+    selection: f32,
+    sheen: Option<u32>,
+}
+
+impl Swatches {
+    fn for_theme(theme: Theme) -> Self {
+        match theme {
+            Theme::Plain => Self {
+                shell: 0x141414,
+                toolbar: 0x151515,
+                sidebar: 0x171717,
+                surface: 0x161616,
+                raised: 0x212121,
+                line: 0x282828,
+                text: 0xDEDEDE,
+                muted: 0x8C8C8C,
+                red: 0xD66262,
+                selection: 0.20,
+                sheen: None,
+            },
+            Theme::Dark => Self {
+                shell: 0x0A0A0A,
+                toolbar: 0x0A0A0A,
+                sidebar: 0x171717,
+                surface: 0x171717,
+                raised: 0x262626,
+                line: 0x282828,
+                text: 0xFAFAFA,
+                muted: 0xA1A1A1,
+                red: 0xFF6467,
+                selection: 0.20,
+                sheen: None,
+            },
+            Theme::Light => Self {
+                shell: 0xFFFFFF,
+                toolbar: 0xFFFFFF,
+                sidebar: 0xFAFAFA,
+                surface: 0xFFFFFF,
+                raised: 0xF5F5F5,
+                line: 0xE5E5E5,
+                text: 0x0A0A0A,
+                muted: 0x737373,
+                red: 0xC82833,
+                selection: 0.14,
+                sheen: None,
+            },
+            Theme::IridiumDark => Self {
+                shell: 0x12151E,
+                toolbar: 0x0B0D14,
+                sidebar: 0x14161C,
+                surface: 0x11131B,
+                raised: 0x191921,
+                line: 0x23252E,
+                text: 0xE2E5ED,
+                muted: 0x969AA6,
+                red: 0xE86060,
+                selection: 0.28,
+                sheen: Some(0x21263A),
+            },
+            Theme::IridiumLight => Self {
+                shell: 0xDFDFDF,
+                toolbar: 0xDFDFDF,
+                sidebar: 0xBEBEBE,
+                surface: 0xE5E5E5,
+                raised: 0xD2D2D2,
+                line: 0xCDCDCD,
+                text: 0x282828,
+                muted: 0x646464,
+                red: 0xAD3232,
+                selection: 0.18,
+                sheen: Some(0xF2F2F2),
+            },
+        }
+    }
 }
 
 impl Palette {
-    fn themed(dark: bool) -> Self {
-        let gray = Color32::from_gray;
-        if dark {
-            Self {
-                shell: gray(10),
-                sidebar: gray(23),
-                surface: gray(23),
-                raised: gray(38),
-                line: gray(40),
-                text: gray(250),
-                muted: gray(161),
-                selected: Color32::from_rgb(34, 47, 79),
-                blue: Color32::from_rgb(142, 168, 255),
-                green: Color32::from_rgb(92, 201, 138),
-                orange: Color32::from_rgb(232, 163, 61),
-                red: Color32::from_rgb(255, 100, 103),
-            }
+    pub fn new(theme: Theme, accent: Accent) -> Self {
+        let swatches = Swatches::for_theme(theme);
+        let [r, g, b] = accent.0;
+        let accent = Color32::from_rgb(r, g, b);
+        let surface = rgb(swatches.surface);
+        let sidebar = rgb(swatches.sidebar);
+        let text = rgb(swatches.text);
+        let light = theme.is_light();
+        let ink = if light {
+            Color32::BLACK
         } else {
-            Self {
-                shell: gray(255),
-                sidebar: gray(250),
-                surface: gray(255),
-                raised: gray(245),
-                line: gray(229),
-                text: gray(10),
-                muted: gray(100),
-                selected: Color32::from_rgb(233, 239, 255),
-                blue: Color32::from_rgb(45, 86, 197),
-                green: Color32::from_rgb(32, 122, 76),
-                orange: Color32::from_rgb(161, 92, 16),
-                red: Color32::from_rgb(191, 25, 35),
-            }
+            Color32::WHITE
+        };
+        let raised = rgb(swatches.raised);
+        let selected = raised.lerp_to_gamma(accent, swatches.selection);
+        let accent_text = contrast_ink(
+            accent.lerp_to_gamma(ink, 0.21),
+            ink,
+            [surface, sidebar, selected],
+        );
+        Self {
+            shell: rgb(swatches.shell),
+            toolbar: rgb(swatches.toolbar),
+            sidebar,
+            surface,
+            raised,
+            line: rgb(swatches.line),
+            text,
+            muted: rgb(swatches.muted),
+            selected,
+            accent,
+            accent_text,
+            green: rgb(if light { 0x207A4C } else { 0x5CC98A }),
+            orange: rgb(if light { 0x995910 } else { 0xE8A33D }),
+            red: rgb(swatches.red),
+            sheen: swatches.sheen.map(rgb),
         }
     }
 
-    pub fn current(ctx: &egui::Context) -> Self {
-        Self::themed(ctx.theme() == egui::Theme::Dark)
+    pub fn paint_content(self, ui: &Ui, rect: Rect) {
+        if let Some(sheen) = self.sheen {
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(rect.left_top(), self.shell);
+            mesh.colored_vertex(rect.right_top(), sheen.lerp_to_gamma(self.accent, 0.09));
+            mesh.colored_vertex(rect.left_bottom(), self.shell);
+            mesh.colored_vertex(rect.right_bottom(), self.shell);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(2, 1, 3);
+            ui.painter().add(egui::Shape::mesh(mesh));
+        }
     }
 
     pub fn card(self, padding: i8) -> Frame {
@@ -76,54 +179,85 @@ impl Palette {
     }
 }
 
-pub fn install(ctx: &egui::Context) {
-    install_fonts(ctx);
-    for theme in [egui::Theme::Dark, egui::Theme::Light] {
-        let colors = Palette::themed(theme == egui::Theme::Dark);
-        ctx.style_mut_of(theme, |style| {
-            style
-                .text_styles
-                .insert(egui::TextStyle::Heading, FontId::proportional(19.0));
-            style
-                .text_styles
-                .insert(egui::TextStyle::Body, FontId::proportional(13.0));
-            style
-                .text_styles
-                .insert(egui::TextStyle::Button, FontId::proportional(13.0));
-            style
-                .text_styles
-                .insert(egui::TextStyle::Small, FontId::proportional(11.0));
-            style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-            style.spacing.button_padding = Vec2::new(10.0, 5.0);
-            style.spacing.interact_size = Vec2::new(30.0, 30.0);
-            style.spacing.scroll.bar_width = 6.0;
-            style.visuals.panel_fill = colors.shell;
-            style.visuals.window_fill = colors.surface;
-            style.visuals.window_stroke = Stroke::new(1.0_f32, colors.line);
-            style.visuals.window_corner_radius = CornerRadius::same(CARD_RADIUS);
-            style.visuals.menu_corner_radius = CornerRadius::same(CONTROL_RADIUS);
-            style.visuals.extreme_bg_color = colors.raised;
-            style.visuals.faint_bg_color = colors.raised;
-            style.visuals.override_text_color = Some(colors.text);
-            style.visuals.selection.bg_fill = colors.selected;
-            style.visuals.selection.stroke = Stroke::new(1.0_f32, colors.blue);
-            style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, colors.line);
-            for widget in [
-                &mut style.visuals.widgets.inactive,
-                &mut style.visuals.widgets.hovered,
-                &mut style.visuals.widgets.active,
-            ] {
-                widget.corner_radius = CornerRadius::same(CONTROL_RADIUS);
-                widget.bg_stroke = Stroke::new(1.0_f32, colors.line);
-                widget.fg_stroke = Stroke::new(1.0_f32, colors.text);
-                widget.bg_fill = colors.raised;
-                widget.weak_bg_fill = colors.raised;
-                widget.expansion = 0.0;
-            }
-            style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, colors.muted);
-            style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, colors.blue);
-        });
+fn rgb(hex: u32) -> Color32 {
+    let [_, r, g, b] = hex.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+fn contrast_ink(color: Color32, ink: Color32, backgrounds: [Color32; 3]) -> Color32 {
+    let backgrounds = backgrounds.map(|color| luminance(color) + 0.05);
+    for step in 0..=8 {
+        let tint = color.lerp_to_gamma(ink, step as f32 / 8.0);
+        let l = luminance(tint) + 0.05;
+        if backgrounds.iter().all(|&bg| bg.max(l) / bg.min(l) >= 4.5) {
+            return tint;
+        }
     }
+    ink
+}
+
+fn luminance(color: Color32) -> f32 {
+    let [r, g, b, _] = egui::Rgba::from(color).to_array();
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+pub fn init(ctx: &egui::Context) {
+    install_fonts(ctx);
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
+}
+
+pub fn apply(ctx: &egui::Context, theme: Theme, colors: Palette) {
+    let (egui_theme, native_theme) = if theme.is_light() {
+        (egui::Theme::Light, egui::SystemTheme::Light)
+    } else {
+        (egui::Theme::Dark, egui::SystemTheme::Dark)
+    };
+    ctx.set_theme(egui_theme);
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(native_theme));
+    ctx.style_mut_of(egui_theme, |style| {
+        style
+            .text_styles
+            .insert(egui::TextStyle::Heading, FontId::proportional(19.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, FontId::proportional(13.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, FontId::proportional(13.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, FontId::proportional(11.0));
+        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
+        style.spacing.button_padding = Vec2::new(10.0, 5.0);
+        style.spacing.interact_size = Vec2::new(30.0, 30.0);
+        style.spacing.scroll.bar_width = 6.0;
+        style.visuals.panel_fill = colors.shell;
+        style.visuals.window_fill = colors.surface;
+        style.visuals.window_stroke = Stroke::new(1.0_f32, colors.line);
+        style.visuals.window_corner_radius = CornerRadius::same(CARD_RADIUS);
+        style.visuals.menu_corner_radius = CornerRadius::same(CONTROL_RADIUS);
+        style.visuals.extreme_bg_color = colors.raised;
+        style.visuals.faint_bg_color = colors.raised;
+        style.visuals.override_text_color = Some(colors.text);
+        style.visuals.selection.bg_fill = colors.selected;
+        style.visuals.selection.stroke = Stroke::new(1.0_f32, colors.accent_text);
+        style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, colors.line);
+        style.visuals.widgets.noninteractive.fg_stroke.color = colors.muted;
+        for widget in [
+            &mut style.visuals.widgets.inactive,
+            &mut style.visuals.widgets.hovered,
+            &mut style.visuals.widgets.active,
+        ] {
+            widget.corner_radius = CornerRadius::same(CONTROL_RADIUS);
+            widget.bg_stroke = Stroke::new(1.0_f32, colors.line);
+            widget.fg_stroke = Stroke::new(1.0_f32, colors.text);
+            widget.bg_fill = colors.raised;
+            widget.weak_bg_fill = colors.raised;
+            widget.expansion = 0.0;
+        }
+        style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, colors.muted);
+        style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, colors.accent_text);
+    });
 }
 
 fn install_fonts(ctx: &egui::Context) {
@@ -301,7 +435,11 @@ pub fn nav_button(
         ui,
         Pos2::new(rect.left() + 17.0, rect.center().y),
         16.0,
-        if active { palette.blue } else { palette.muted },
+        if active {
+            palette.accent_text
+        } else {
+            palette.muted
+        },
     );
     ui.painter().text(
         Pos2::new(rect.left() + 33.0, rect.center().y),
@@ -314,6 +452,40 @@ pub fn nav_button(
             palette.muted
         },
     );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub fn toggle(ui: &mut Ui, value: &mut bool, label: &str, palette: Palette) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(34.0, 20.0), Sense::click());
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, label)
+    });
+    let amount = ui.ctx().animate_bool_with_time(response.id, *value, 0.12);
+    let fill = palette.raised.lerp_to_gamma(palette.accent, amount);
+    let border = if response.hovered() || response.has_focus() {
+        palette.accent_text
+    } else {
+        palette.line
+    };
+    ui.painter().rect(
+        rect,
+        10.0,
+        fill,
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+    let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), amount);
+    let knob = if luminance(fill) < 0.179 {
+        Color32::WHITE
+    } else {
+        rgb(0x262626)
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(x, rect.center().y), 6.0, knob);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

@@ -23,25 +23,25 @@ use process::Process;
 pub struct Paths {
     pub work: PathBuf,
     pub config: PathBuf,
-    root: PathBuf,
+    pub config_dir: PathBuf,
     bootstrap: bool,
 }
 
 impl Paths {
     pub fn new(config: Option<PathBuf>) -> io::Result<Self> {
-        let root = dirs::data_local_dir()
-            .ok_or_else(|| io::Error::other("Cannot locate the user data directory"))?
+        let config_dir = dirs::config_dir()
+            .ok_or_else(|| io::Error::other("Cannot locate the user configuration directory"))?
             .join("b-clash");
-        let work = root.join("mihomo");
+        let work = config_dir.join("mihomo");
         let bootstrap = config.is_none();
         let config = match config {
             Some(path) => std::path::absolute(path)?,
-            None => work.join("config.yaml"),
+            None => config_dir.join("config.yaml"),
         };
         Ok(Self {
             work,
             config,
-            root,
+            config_dir,
             bootstrap,
         })
     }
@@ -61,7 +61,7 @@ impl Paths {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.root.join("instance.lock"))
+            .open(self.config_dir.join("instance.lock"))
             .map_err(|err| format!("无法打开实例锁（{}）", err.kind()))?;
         lock.try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => "此数据目录已被另一个 B Clash 窗口使用".to_owned(),
@@ -71,7 +71,7 @@ impl Paths {
     }
 
     fn binary(&self) -> PathBuf {
-        self.root
+        self.config_dir
             .join("bin")
             .join(format!("mihomo{}", std::env::consts::EXE_SUFFIX))
     }
@@ -209,6 +209,7 @@ async fn start(
 ) -> Result<(Process, Api), String> {
     if lock.is_none() {
         *lock = Some(paths.lock()?);
+        source.update(|data| data.owns_instance = true);
     }
     if paths.bootstrap {
         init_config(&paths.config)
@@ -230,6 +231,7 @@ fn reset(source: &Source, core: CoreStatus) {
     source.update(|data| {
         *data = Dashboard {
             revision: data.revision.wrapping_add(1),
+            owns_instance: data.owns_instance,
             core,
             ..Dashboard::default()
         };

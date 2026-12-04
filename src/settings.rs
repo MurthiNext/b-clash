@@ -1,0 +1,215 @@
+use std::{
+    fs::File,
+    io::{self, Write},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    #[default]
+    Plain,
+    Dark,
+    Light,
+    IridiumDark,
+    IridiumLight,
+}
+
+impl Theme {
+    pub const ALL: [Self; 5] = [
+        Self::Plain,
+        Self::Dark,
+        Self::Light,
+        Self::IridiumDark,
+        Self::IridiumLight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Plain => "简约",
+            Self::Dark => "深色",
+            Self::Light => "浅色",
+            Self::IridiumDark => "Iridium 深色",
+            Self::IridiumLight => "Iridium 浅色",
+        }
+    }
+
+    pub fn is_light(self) -> bool {
+        matches!(self, Self::Light | Self::IridiumLight)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Accent(pub [u8; 3]);
+
+impl Default for Accent {
+    fn default() -> Self {
+        Self([79, 125, 255])
+    }
+}
+
+impl From<Accent> for String {
+    fn from(accent: Accent) -> Self {
+        let [r, g, b] = accent.0;
+        format!("#{r:02X}{g:02X}{b:02X}")
+    }
+}
+
+impl TryFrom<String> for Accent {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let value = value
+            .strip_prefix('#')
+            .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .ok_or("Theme accent must use #RRGGBB")?;
+        let value = u32::from_str_radix(value, 16).map_err(|_| "Invalid theme accent")?;
+        let [_, r, g, b] = value.to_be_bytes();
+        Ok(Self([r, g, b]))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub theme: Theme,
+    pub accent: Accent,
+    pub zoom: u16,
+    pub system_frame: bool,
+    pub remember_window: bool,
+    pub window_size: Option<[u32; 2]>,
+    pub window_maximized: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            accent: Accent::default(),
+            zoom: 100,
+            system_frame: false,
+            remember_window: true,
+            window_size: None,
+            window_maximized: false,
+        }
+    }
+}
+
+impl Settings {
+    pub const ZOOMS: [u16; 6] = [75, 100, 125, 150, 175, 200];
+
+    pub fn scale(self) -> f32 {
+        f32::from(self.zoom) / 100.0
+    }
+
+    pub fn initial_size(self) -> [f32; 2] {
+        if self.remember_window
+            && let Some(size) = self.window_size
+        {
+            return size.map(|value| value as f32);
+        }
+        [1000.0, 680.0].map(|value| value * self.scale())
+    }
+
+    fn normalize(&mut self) {
+        self.zoom = self
+            .zoom
+            .clamp(Self::ZOOMS[0], Self::ZOOMS[Self::ZOOMS.len() - 1]);
+        self.window_size = self
+            .window_size
+            .filter(|size| size.iter().all(|value| (240..=32_768).contains(value)));
+        if !self.remember_window {
+            self.window_size = None;
+            self.window_maximized = false;
+        }
+    }
+}
+
+pub struct Preferences {
+    pub values: Settings,
+    path: PathBuf,
+    saved: Settings,
+    save_at: Option<Instant>,
+    error: Option<String>,
+    readable: bool,
+}
+
+impl Preferences {
+    pub fn load(path: PathBuf) -> Self {
+        let loaded = match File::open(&path) {
+            Ok(file) => serde_json::from_reader::<_, Settings>(file)
+                .map_err(|_| "settings.json 无法解析，请修正文件后重新打开 B Clash".to_owned()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(err) => Err(format!("无法读取 settings.json（{}）", err.kind())),
+        };
+        let readable = loaded.is_ok();
+        let (mut values, error) = match loaded {
+            Ok(values) => (values, None),
+            Err(error) => (Settings::default(), Some(error)),
+        };
+        values.normalize();
+        Self {
+            values,
+            path,
+            saved: values,
+            save_at: None,
+            error,
+            readable,
+        }
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn schedule_save(&mut self, previous: Settings, owns_instance: bool) -> Option<Duration> {
+        if !self.readable || !owns_instance || self.saved == self.values {
+            self.save_at = None;
+            return None;
+        }
+        let now = Instant::now();
+        if previous != self.values || (self.save_at.is_none() && self.error.is_none()) {
+            self.save_at = Some(now + Duration::from_millis(300));
+        }
+        if let Some(remaining) = self.save_at?.checked_duration_since(now)
+            && !remaining.is_zero()
+        {
+            return Some(remaining);
+        }
+        self.flush(owns_instance);
+        None
+    }
+
+    pub fn flush(&mut self, owns_instance: bool) {
+        self.save_at = None;
+        if !self.readable || !owns_instance || self.saved == self.values {
+            return;
+        }
+        match self.write() {
+            Ok(()) => {
+                self.saved = self.values;
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(format!("无法保存 settings.json（{}）", error.kind()));
+            }
+        }
+    }
+
+    fn write(&self) -> io::Result<()> {
+        let directory = self
+            .path
+            .parent()
+            .ok_or_else(|| io::Error::other("Invalid settings path"))?;
+        let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer_pretty(staged.as_file_mut(), &self.values)?;
+        writeln!(staged)?;
+        staged.as_file().sync_all()?;
+        staged.persist(&self.path).map_err(|err| err.error)?;
+        Ok(())
+    }
+}

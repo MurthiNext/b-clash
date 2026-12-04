@@ -35,6 +35,7 @@ impl<T> Feed<T> {
 pub struct Dashboard {
     pub core: CoreStatus,
     pub revision: u64,
+    pub owns_instance: bool,
     pub endpoint: Option<String>,
     pub version: Feed<Version>,
     pub proxies: Feed<Catalog>,

@@ -4,6 +4,7 @@ mod client;
 mod config;
 mod core;
 mod model;
+mod settings;
 mod ui;
 
 use std::{error::Error, path::PathBuf};
@@ -22,12 +23,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(_) => return Err("Usage: b-clash [--config <path>]".into()),
     };
     let paths = core::Paths::new(path)?;
+    let preferences = settings::Preferences::load(paths.config_dir.join("settings.json"));
+    let saved = preferences.values;
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1000.0, 680.0])
-            .with_min_inner_size([800.0, 550.0])
-            .with_decorations(false)
+            .with_inner_size(saved.initial_size())
+            .with_maximized(saved.remember_window && saved.window_maximized)
+            .with_decorations(saved.system_frame)
             .with_app_id("b-clash")
             .with_icon(icon.clone()),
         ..Default::default()
@@ -35,7 +38,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     eframe::run_native(
         "B Clash",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, paths, icon)?))),
+        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, paths, icon, preferences)?))),
     )?;
     Ok(())
 }

@@ -12,6 +12,7 @@ use eframe::egui::{
 use crate::{
     core::{Managed, Paths},
     model::{CoreStatus, Dashboard},
+    settings::Preferences,
 };
 
 use options::Options;
@@ -47,7 +48,7 @@ impl Page {
             Self::Rules => "按匹配顺序查看 mihomo 规则。",
             Self::Logs => "查看 mihomo 实时输出的日志。",
             Self::Traffic => "查看实时速率、活跃连接和出站链路。",
-            Self::Options => "管理独立的 mihomo 实例和 B Clash 的外观。",
+            Self::Options => "外观、窗口和独立的 mihomo 实例。",
         }
     }
 
@@ -68,14 +69,27 @@ pub struct App {
     page: Page,
     pages: Pages,
     options: Options,
+    preferences: Preferences,
+    palette: Palette,
+    window_minimum: Option<(f32, Vec2)>,
+    owns_instance: bool,
     revision: u64,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, paths: Paths, icon: IconData) -> io::Result<Self> {
-        theme::install(&cc.egui_ctx);
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        paths: Paths,
+        icon: IconData,
+        preferences: Preferences,
+    ) -> io::Result<Self> {
+        let saved = preferences.values;
+        let palette = Palette::new(saved.theme, saved.accent);
+        theme::init(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx, saved.theme, palette);
+        cc.egui_ctx.set_zoom_factor(saved.scale());
         #[cfg(windows)]
-        round_window(cc);
+        set_window_corners(cc, saved.system_frame);
         let logo = cc.egui_ctx.load_texture(
             "B Clash",
             ColorImage::from_rgba_unmultiplied(
@@ -90,6 +104,10 @@ impl App {
             page: Page::default(),
             pages: Pages::default(),
             options: Options::default(),
+            preferences,
+            palette,
+            window_minimum: None,
+            owns_instance: false,
             revision: 0,
         })
     }
@@ -153,7 +171,8 @@ impl App {
         );
         ui.add_space(14.0);
         if self.page == Page::Options {
-            self.options.show(ui, palette, data, &self.managed);
+            self.options
+                .show(ui, palette, data, &self.managed, &mut self.preferences);
             return;
         }
 
@@ -176,24 +195,87 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let palette = Palette::current(ctx);
-        let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-        window_resize(ctx, maximized);
-        title_bar(ctx, palette, maximized, &self.logo);
-        let dashboard = self.managed.dashboard.clone();
-        let mut data = dashboard.lock().expect("Dashboard lock poisoned");
-        if self.revision != data.revision {
-            self.revision = data.revision;
-            self.pages.reset_session();
+        let previous = self.preferences.values;
+        let palette = self.palette;
+        let viewport = ctx.input(|input| input.viewport().clone());
+        let maximized = viewport.maximized.unwrap_or(false);
+        let minimized = viewport.minimized.unwrap_or(false);
+        let size = ctx.input(|input| input.viewport_rect().size());
+        let zoom = ctx.zoom_factor();
+        if !minimized {
+            let desired = Vec2::new(800.0, 540.0);
+            let minimum = viewport
+                .monitor_size
+                .map_or(desired.min(size), |monitor| desired.min(monitor * 0.92));
+            if self.window_minimum != Some((zoom, minimum)) {
+                self.window_minimum = Some((zoom, minimum));
+                ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(minimum));
+                if !maximized && size != size.max(minimum) {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.max(minimum)));
+                }
+                ctx.request_repaint();
+            }
         }
-        self.sidebar(ctx, palette, &data);
-        egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(palette.shell)
-                    .inner_margin(Margin::symmetric(26, 18)),
-            )
-            .show(ctx, |ui| self.page(ui, palette, &mut data));
+        if !previous.system_frame {
+            window_resize(ctx, maximized);
+            title_bar(ctx, palette, maximized, &self.logo);
+        }
+        let dashboard = self.managed.dashboard.clone();
+        {
+            let mut data = dashboard.lock().expect("Dashboard lock poisoned");
+            self.owns_instance = data.owns_instance;
+            if self.revision != data.revision {
+                self.revision = data.revision;
+                self.pages.reset_session();
+            }
+            self.sidebar(ctx, palette, &data);
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(palette.shell)
+                        .inner_margin(Margin::symmetric(26, 18)),
+                )
+                .show(ctx, |ui| {
+                    palette.paint_content(ui, ui.max_rect().expand2(Vec2::new(26.0, 18.0)));
+                    self.page(ui, palette, &mut data);
+                });
+        }
+        let values = &mut self.preferences.values;
+        if !values.remember_window {
+            values.window_size = None;
+            values.window_maximized = false;
+        } else if !minimized {
+            values.window_maximized = maximized;
+            let logical = size * zoom;
+            if !maximized && logical.is_finite() && logical.x >= 240.0 && logical.y >= 240.0 {
+                values.window_size = Some([logical.x.round() as u32, logical.y.round() as u32]);
+            }
+        }
+        if values.theme != previous.theme || values.accent != previous.accent {
+            self.palette = Palette::new(values.theme, values.accent);
+            theme::apply(ctx, values.theme, self.palette);
+            ctx.request_repaint();
+        }
+        if values.zoom != previous.zoom {
+            ctx.set_zoom_factor(values.scale());
+        }
+        if values.system_frame != previous.system_frame {
+            ctx.send_viewport_cmd(ViewportCommand::Decorations(values.system_frame));
+            #[cfg(windows)]
+            set_window_corners(_frame, values.system_frame);
+            ctx.request_repaint();
+        }
+        if viewport.close_requested() {
+            self.preferences.flush(self.owns_instance);
+        } else if let Some(after) = self.preferences.schedule_save(previous, self.owns_instance) {
+            ctx.request_repaint_after(after);
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.preferences.flush(self.owns_instance);
     }
 }
 
@@ -202,7 +284,7 @@ fn title_bar(ctx: &egui::Context, palette: Palette, maximized: bool, logo: &Text
         .exact_height(44.0)
         .frame(
             Frame::new()
-                .fill(palette.sidebar)
+                .fill(palette.toolbar)
                 .inner_margin(Margin::symmetric(13, 7)),
         )
         .show(ctx, |ui| {
@@ -248,16 +330,20 @@ fn title_bar(ctx: &egui::Context, palette: Palette, maximized: bool, logo: &Text
 }
 
 #[cfg(windows)]
-fn round_window(cc: &eframe::CreationContext<'_>) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+fn set_window_corners(window: &impl raw_window_handle::HasWindowHandle, system_frame: bool) {
+    use raw_window_handle::RawWindowHandle;
     use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
 
-    if let Ok(handle) = cc.window_handle()
+    if let Ok(handle) = window.window_handle()
         && let RawWindowHandle::Win32(window) = handle.as_raw()
     {
-        let preference = DWMWCP_ROUND;
+        let preference = if system_frame {
+            DWMWCP_DEFAULT
+        } else {
+            DWMWCP_ROUND
+        };
         unsafe {
             DwmSetWindowAttribute(
                 window.hwnd.get() as _,

@@ -1,27 +1,39 @@
 use std::{io, path::Path};
 
-use eframe::egui::{
-    self, Align, Button, Label, Layout, ProgressBar, RichText, Sense, ThemePreference, Ui, Vec2,
-};
+use eframe::egui::{self, Align, Button, Label, Layout, ProgressBar, RichText, Sense, Ui, Vec2};
 
 use crate::{
     core::{Action, Managed},
     model::{CoreStatus, Dashboard},
+    settings::{Accent, Preferences, Settings, Theme},
 };
 
 use super::theme::{self, Icon, Palette};
 
 #[derive(Default)]
 pub struct Options {
-    preference: ThemePreference,
     error: Option<String>,
 }
 
 impl Options {
-    pub fn show(&mut self, ui: &mut Ui, colors: Palette, data: &Dashboard, managed: &Managed) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        colors: Palette,
+        data: &Dashboard,
+        managed: &Managed,
+        preferences: &mut Preferences,
+    ) {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                appearance(ui, colors, &mut preferences.values);
+                ui.add_space(8.0);
+                window_settings(ui, colors, &mut preferences.values);
+                if let Some(error) = preferences.error() {
+                    ui.label(RichText::new(error).size(12.0).color(colors.red));
+                }
+                ui.add_space(8.0);
                 section(ui, colors, "内核", |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("mihomo").size(15.0).strong());
@@ -50,7 +62,7 @@ impl Options {
                             };
                             if ui
                                 .add(
-                                    Button::new(RichText::new(label).color(colors.blue))
+                                    Button::new(RichText::new(label).color(colors.accent_text))
                                         .fill(colors.selected),
                                 )
                                 .clicked()
@@ -71,12 +83,23 @@ impl Options {
                     if file_row(
                         ui,
                         colors,
-                        "配置文件",
+                        "mihomo 配置文件",
                         &managed.paths.config,
                         Icon::External,
                         "编辑",
                     ) {
                         self.error = open_path(&managed.paths.config, true).err();
+                    }
+                    ui.separator();
+                    if file_row(
+                        ui,
+                        colors,
+                        "配置目录",
+                        &managed.paths.config_dir,
+                        Icon::Folder,
+                        "打开",
+                    ) {
+                        self.error = open_path(&managed.paths.config_dir, false).err();
                     }
                     ui.separator();
                     if file_row(
@@ -89,26 +112,6 @@ impl Options {
                     ) {
                         self.error = open_path(&managed.paths.work, false).err();
                     }
-                });
-                ui.add_space(8.0);
-                section(ui, colors, "外观", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("配色");
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            for (preference, label) in [
-                                (ThemePreference::Dark, "深色"),
-                                (ThemePreference::Light, "浅色"),
-                                (ThemePreference::System, "跟随系统"),
-                            ] {
-                                if ui
-                                    .selectable_value(&mut self.preference, preference, label)
-                                    .changed()
-                                {
-                                    ui.ctx().set_theme(preference);
-                                }
-                            }
-                        });
-                    });
                 });
                 if let Some(error) = &self.error {
                     ui.label(RichText::new(error).size(12.0).color(colors.red));
@@ -125,14 +128,96 @@ impl Options {
     }
 }
 
+fn appearance(ui: &mut Ui, colors: Palette, settings: &mut Settings) {
+    section(ui, colors, "外观", |ui| {
+        setting_row(ui, "主题", |ui| {
+            egui::ComboBox::from_id_salt("theme")
+                .width(142.0)
+                .selected_text(settings.theme.label())
+                .show_ui(ui, |ui| {
+                    for theme in Theme::ALL {
+                        let preview = Palette::new(theme, settings.accent);
+                        ui.horizontal(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(18.0, 13.0), Sense::hover());
+                            ui.painter().rect_filled(rect, 3.0, preview.shell);
+                            ui.painter().rect_stroke(
+                                rect,
+                                3.0,
+                                egui::Stroke::new(1.0_f32, preview.line),
+                                egui::StrokeKind::Inside,
+                            );
+                            ui.painter()
+                                .circle_filled(rect.center(), 2.7, preview.accent_text);
+                            ui.selectable_value(&mut settings.theme, theme, theme.label());
+                        });
+                    }
+                });
+        });
+        ui.separator();
+        setting_row(ui, "主题色", |ui| {
+            ui.color_edit_button_srgb(&mut settings.accent.0)
+                .on_hover_text("选择主题色");
+            ui.label(
+                RichText::new(String::from(settings.accent))
+                    .monospace()
+                    .size(11.0)
+                    .color(colors.muted),
+            );
+            if ui
+                .add_enabled(
+                    settings.accent != Accent::default(),
+                    Button::new("恢复默认"),
+                )
+                .clicked()
+            {
+                settings.accent = Accent::default();
+            }
+        });
+        ui.separator();
+        setting_row(ui, "界面缩放", |ui| {
+            egui::ComboBox::from_id_salt("zoom")
+                .width(142.0)
+                .selected_text(format!("{}%", settings.zoom))
+                .show_ui(ui, |ui| {
+                    for zoom in Settings::ZOOMS {
+                        ui.selectable_value(&mut settings.zoom, zoom, format!("{zoom}%"));
+                    }
+                });
+        });
+    });
+}
+
+fn window_settings(ui: &mut Ui, colors: Palette, settings: &mut Settings) {
+    section(ui, colors, "窗口", |ui| {
+        let label = "记住窗口大小";
+        setting_row(ui, label, |ui| {
+            theme::toggle(ui, &mut settings.remember_window, label, colors);
+        });
+        ui.separator();
+        let label = "使用系统窗口边框";
+        setting_row(ui, label, |ui| {
+            theme::toggle(ui, &mut settings.system_frame, label, colors);
+        });
+    });
+}
+
+fn setting_row(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        ui.label(label);
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
+}
+
 pub fn status(ui: &mut Ui, colors: Palette, data: &Dashboard) {
     let (label, tint) = match &data.core {
         CoreStatus::Starting | CoreStatus::Running if data.version.error.is_some() => {
             ("控制器未连接", colors.orange)
         }
         CoreStatus::Preparing => ("准备内核", colors.muted),
-        CoreStatus::Downloading { .. } => ("下载内核", colors.blue),
-        CoreStatus::Starting => ("启动内核", colors.blue),
+        CoreStatus::Downloading { .. } => ("下载内核", colors.accent_text),
+        CoreStatus::Starting => ("启动内核", colors.accent_text),
         CoreStatus::Stopping => ("正在停止", colors.muted),
         CoreStatus::Stopped => ("内核已停止", colors.muted),
         CoreStatus::Failed(_) => ("内核不可用", colors.red),
@@ -169,7 +254,7 @@ pub fn welcome(ui: &mut Ui, colors: Palette, data: &Dashboard) -> bool {
                 };
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
                 ui.painter().rect_filled(rect, 8.0, colors.selected);
-                icon.paint(ui, rect.center(), 16.0, colors.blue);
+                icon.paint(ui, rect.center(), 16.0, colors.accent_text);
                 ui.label(RichText::new("mihomo 内核").size(15.0).strong());
             });
             ui.add_space(4.0);
@@ -190,7 +275,7 @@ fn stage(ui: &mut Ui, colors: Palette, data: &Dashboard) {
                 let fraction = *received as f32 / *total as f32;
                 ui.add(
                     ProgressBar::new(fraction)
-                        .fill(colors.blue)
+                        .fill(colors.accent_text)
                         .show_percentage(),
                 );
                 let text = if received == total {
