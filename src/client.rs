@@ -66,7 +66,10 @@ impl Api {
         recorder: &mut TrafficRecorder,
     ) {
         let started = time::Instant::now();
-        source.update(|data| data.endpoint = Some(self.controller.endpoint.to_string()));
+        source.update(|data| {
+            data.endpoint = Some(self.controller.endpoint.to_string());
+            data.log_level = self.controller.log_level;
+        });
         loop {
             match self.get("version").await {
                 Ok(version) => {
@@ -245,12 +248,11 @@ impl Api {
     }
 
     async fn logs(&self, source: &Source) {
-        let Some(level) = self.controller.log_level else {
-            source.update(|data| data.logs_disabled = true);
-            return;
-        };
-        let path = format!("logs?level={level}&format=structured");
-        self.stream(source, &path, LOGS).await;
+        if self.controller.log_level.is_some() {
+            // 保留所有级别，由日志页决定显示范围。
+            self.stream(source, "logs?level=debug&format=structured", LOGS)
+                .await;
+        }
     }
 
     async fn stream<T: DeserializeOwned>(&self, source: &Source, path: &str, stream: Stream<T>) {

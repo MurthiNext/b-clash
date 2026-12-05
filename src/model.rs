@@ -51,7 +51,7 @@ pub struct Dashboard {
     pub traffic: Feed<VecDeque<Traffic>>,
     pub traffic_history: Feed<TrafficTotals>,
     pub logs: Feed<VecDeque<Log>>,
-    pub logs_disabled: bool,
+    pub log_level: Option<LogLevel>,
     pub switching: bool,
     pub switch_result: Option<Result<(), String>>,
 }
@@ -266,6 +266,36 @@ pub struct Log {
     pub level: String,
     #[serde(alias = "payload")]
     pub message: String,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum LogLevel {
+    Debug,
+    #[default]
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogLevel {
+    pub fn from_mihomo(text: &str) -> Option<Self> {
+        match text {
+            "debug" => Some(Self::Debug),
+            "info" => Some(Self::Info),
+            "warn" | "warning" => Some(Self::Warn),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Debug => "DEBUG",
+            Self::Info => "INFO",
+            Self::Warn => "WARN",
+            Self::Error => "ERROR",
+        }
+    }
 }
 
 #[derive(Deserialize)]

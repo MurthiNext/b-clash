@@ -6,7 +6,7 @@ use eframe::egui::{
 use egui_extras::{Column, TableBuilder, TableRow};
 
 use crate::{
-    model::{Connection, Dashboard, Feed, LOG_LIMIT, Rules, TRAFFIC_SAMPLES, Traffic},
+    model::{Connection, Dashboard, Feed, LOG_LIMIT, LogLevel, Rules, TRAFFIC_SAMPLES, Traffic},
     traffic::{TrafficTotals, Usage},
 };
 
@@ -21,7 +21,7 @@ pub struct Pages {
     pub(super) proxies: Proxies,
     rule_search: String,
     log_search: String,
-    log_level: LogLevel,
+    log_filter: Option<LogFilter>,
     connection_search: String,
     traffic_group: TrafficGroup,
     traffic_search: String,
@@ -31,6 +31,7 @@ pub struct Pages {
 impl Pages {
     pub fn reset_session(&mut self) {
         self.proxies = Proxies::default();
+        self.log_filter = None;
         self.detail = None;
     }
 
@@ -92,21 +93,24 @@ impl Pages {
     }
 
     pub fn logs(&mut self, ui: &mut Ui, colors: Palette, data: &mut Dashboard) {
-        if data.logs_disabled {
+        let Some(kernel_level) = data.log_level else {
             empty(ui, colors, "config.yaml 的 log-level 为 silent");
             return;
-        }
+        };
         let feed = &mut data.logs;
         feed_error(ui, colors, feed);
         let Some(logs) = &mut feed.value else {
             waiting(ui, colors, "正在订阅日志…", feed.error.is_some());
             return;
         };
+        let log_filter = self
+            .log_filter
+            .get_or_insert(LogFilter::Level(kernel_level));
         ui.horizontal(|ui| {
             widgets::search(ui, colors, &mut self.log_search, "搜索日志…", 205.0);
-            widgets::select("log-level", self.log_level.label(), 100.0, colors).show_ui(ui, |ui| {
-                for level in LogLevel::ALL {
-                    ui.selectable_value(&mut self.log_level, level, level.label());
+            widgets::select("log-level", log_filter.label(), 100.0, colors).show_ui(ui, |ui| {
+                for filter in LogFilter::ALL {
+                    ui.selectable_value(log_filter, filter, filter.label());
                 }
             });
             if ui
@@ -120,7 +124,7 @@ impl Pages {
         let shown: Vec<_> = logs
             .iter()
             .filter(|log| {
-                (self.log_level == LogLevel::All || self.log_level == LogLevel::of(&log.level))
+                log_filter.includes(LogLevel::from_mihomo(&log.level))
                     && matches(&query, &[&log.message])
             })
             .collect();
@@ -147,10 +151,10 @@ impl Pages {
                     row.set_overline(true);
                     let log = shown[row.index()];
                     cell(&mut row, &log.time, colors.muted);
-                    let tint = match LogLevel::of(&log.level) {
-                        LogLevel::Warn => colors.orange,
-                        LogLevel::Error => colors.red,
-                        LogLevel::Info => colors.accent_text,
+                    let tint = match LogLevel::from_mihomo(&log.level) {
+                        Some(LogLevel::Warn) => colors.orange,
+                        Some(LogLevel::Error) => colors.red,
+                        Some(LogLevel::Info) => colors.accent_text,
                         _ => colors.muted,
                     };
                     cell(&mut row, &log.level.to_uppercase(), tint);
@@ -676,36 +680,32 @@ fn connection_detail(
     open
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum LogLevel {
-    #[default]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LogFilter {
     All,
-    Debug,
-    Info,
-    Warn,
-    Error,
+    Level(LogLevel),
 }
 
-impl LogLevel {
-    const ALL: [Self; 5] = [Self::All, Self::Debug, Self::Info, Self::Warn, Self::Error];
-
-    fn of(text: &str) -> Self {
-        match text {
-            "debug" => Self::Debug,
-            "info" => Self::Info,
-            "warn" | "warning" => Self::Warn,
-            "error" => Self::Error,
-            _ => Self::All,
-        }
-    }
+impl LogFilter {
+    const ALL: [Self; 5] = [
+        Self::All,
+        Self::Level(LogLevel::Debug),
+        Self::Level(LogLevel::Info),
+        Self::Level(LogLevel::Warn),
+        Self::Level(LogLevel::Error),
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::All => "全部级别",
-            Self::Debug => "DEBUG",
-            Self::Info => "INFO",
-            Self::Warn => "WARN",
-            Self::Error => "ERROR",
+            Self::Level(level) => level.label(),
+        }
+    }
+
+    fn includes(self, level: Option<LogLevel>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Level(selected) => level == Some(selected),
         }
     }
 }

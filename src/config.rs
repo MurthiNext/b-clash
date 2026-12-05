@@ -8,12 +8,12 @@ use reqwest::{Url, header::HeaderValue};
 use serde::Deserialize;
 use serde_yaml_ng::Value;
 
-use crate::model::ConfiguredGroup;
+use crate::model::{ConfiguredGroup, LogLevel};
 
 pub struct Controller {
     pub endpoint: Url,
     pub authorization: Option<HeaderValue>,
-    pub log_level: Option<&'static str>,
+    pub log_level: Option<LogLevel>,
     pub local: Option<LocalController>,
     listeners: Vec<String>,
 }
@@ -140,17 +140,12 @@ impl Config {
                 Ok::<_, String>(value)
             })
             .transpose()?;
-        let log_level = match self.log_level.as_deref() {
-            Some("silent") => None,
-            Some("debug") => Some("debug"),
-            Some("warning") => Some("warning"),
-            Some("error") => Some("error"),
-            _ => Some("info"),
-        };
+        let level = self.log_level.unwrap_or_default().to_ascii_lowercase();
         Ok(Controller {
             endpoint,
             authorization,
-            log_level,
+            log_level: (level != "silent")
+                .then(|| LogLevel::from_mihomo(&level).unwrap_or_default()),
             local,
             listeners,
         })
