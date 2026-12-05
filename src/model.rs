@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::traffic::TrafficTotals;
 
@@ -40,6 +40,9 @@ pub struct Dashboard {
     pub owns_instance: bool,
     pub endpoint: Option<String>,
     pub version: Feed<Version>,
+    pub routing_mode: Feed<RoutingMode>,
+    pub changing_mode: bool,
+    pub mode_error: Option<String>,
     pub proxy_groups: Vec<ConfiguredGroup>,
     pub proxies: Feed<Catalog>,
     pub proxy_providers: Feed<ProxyProviders>,
@@ -51,6 +54,29 @@ pub struct Dashboard {
     pub logs_disabled: bool,
     pub switching: bool,
     pub switch_result: Option<Result<(), String>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoutingMode {
+    #[serde(alias = "Rule")]
+    Rule,
+    #[serde(alias = "Global")]
+    Global,
+    #[serde(alias = "Direct")]
+    Direct,
+}
+
+impl RoutingMode {
+    pub const ALL: [Self; 3] = [Self::Rule, Self::Global, Self::Direct];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rule => "规则",
+            Self::Global => "全局",
+            Self::Direct => "直连",
+        }
+    }
 }
 
 #[derive(Clone, Default)]

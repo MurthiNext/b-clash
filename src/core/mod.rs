@@ -6,6 +6,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use eframe::egui;
@@ -18,7 +19,7 @@ use tokio::{
 use crate::{
     client::{Api, Selection, Source},
     config::{Config, LocalController},
-    model::{CoreStatus, Dashboard},
+    model::{CoreStatus, Dashboard, RoutingMode},
     traffic::TrafficRecorder,
 };
 
@@ -28,29 +29,20 @@ pub struct Paths {
     pub work: PathBuf,
     pub config: PathBuf,
     pub config_dir: PathBuf,
-    bootstrap: bool,
+    wait_for_previous: bool,
 }
 
 impl Paths {
-    pub fn new(config: Option<PathBuf>) -> io::Result<Self> {
-        let config_dir = dirs::config_dir()
-            .ok_or_else(|| io::Error::other("Cannot locate the user configuration directory"))?
-            .join("b-clash");
-        let work = config_dir.join("mihomo");
-        let bootstrap = config.is_none();
-        let config = match config {
-            Some(path) => std::path::absolute(path)?,
-            None => config_dir.join("config.yaml"),
-        };
-        Ok(Self {
-            work,
-            config,
+    pub fn new(config_dir: PathBuf, wait_for_previous: bool) -> Self {
+        Self {
+            work: config_dir.join("mihomo"),
+            config: config_dir.join("config.yaml"),
             config_dir,
-            bootstrap,
-        })
+            wait_for_previous,
+        }
     }
 
-    fn lock(&self) -> Result<File, String> {
+    async fn lock(&self) -> Result<File, String> {
         let mut directory = fs::DirBuilder::new();
         directory.recursive(true);
         #[cfg(unix)]
@@ -67,11 +59,23 @@ impl Paths {
             .truncate(false)
             .open(self.config_dir.join("instance.lock"))
             .map_err(|err| format!("无法打开实例锁（{}）", err.kind()))?;
-        lock.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => "此数据目录已被另一个 B Clash 窗口使用".to_owned(),
-            std::fs::TryLockError::Error(error) => format!("无法锁定实例目录（{}）", error.kind()),
-        })?;
-        Ok(lock)
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(std::fs::TryLockError::WouldBlock)
+                    if self.wait_for_previous && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err("此数据目录已被另一个 B Clash 窗口使用".into());
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return Err(format!("无法锁定实例目录（{}）", error.kind()));
+                }
+            }
+        }
     }
 
     fn binary(&self) -> PathBuf {
@@ -91,6 +95,7 @@ pub struct Managed {
     pub paths: Arc<Paths>,
     pub dashboard: Arc<Mutex<Dashboard>>,
     pub select: mpsc::Sender<Selection>,
+    pub mode: mpsc::Sender<RoutingMode>,
     control: Option<mpsc::Sender<Action>>,
     supervisor: Option<JoinHandle<()>>,
     runtime: Runtime,
@@ -110,11 +115,14 @@ impl Managed {
         let paths = Arc::new(paths);
         let (control, actions) = mpsc::channel(1);
         let (select, selections) = mpsc::channel(1);
-        let supervisor = runtime.spawn(supervise(paths.clone(), source, actions, selections));
+        let (mode, modes) = mpsc::channel(1);
+        let supervisor =
+            runtime.spawn(supervise(paths.clone(), source, actions, selections, modes));
         Ok(Self {
             paths,
             dashboard,
             select,
+            mode,
             control: Some(control),
             supervisor: Some(supervisor),
             runtime,
@@ -146,6 +154,7 @@ async fn supervise(
     source: Source,
     mut actions: mpsc::Receiver<Action>,
     mut selections: mpsc::Receiver<Selection>,
+    mut modes: mpsc::Receiver<RoutingMode>,
 ) {
     let mut next = Some(Action::Start);
     let mut lock = None;
@@ -177,6 +186,7 @@ async fn supervise(
             }
         };
         while selections.try_recv().is_ok() {}
+        while modes.try_recv().is_ok() {}
 
         let command = tokio::select! {
             result = process.wait() => {
@@ -191,7 +201,7 @@ async fn supervise(
                 continue;
             }
             command = actions.recv() => command,
-            () = api.observe(&source, &mut selections, &mut traffic) => None,
+            () = api.observe(&source, &mut selections, &mut modes, &mut traffic) => None,
         };
         reset(&source, CoreStatus::Stopping);
         traffic.finish_session(&source);
@@ -221,15 +231,13 @@ async fn start(
     traffic: &mut TrafficRecorder,
 ) -> Result<(Process, Api), String> {
     if lock.is_none() {
-        let acquired = paths.lock();
+        let acquired = paths.lock().await;
         traffic.load(source, acquired.is_ok());
         *lock = Some(acquired?);
         source.update(|data| data.owns_instance = true);
     }
-    if paths.bootstrap {
-        init_config(&paths.config)
-            .map_err(|err| format!("无法初始化 config.yaml（{}）", err.kind()))?;
-    }
+    init_config(&paths.config)
+        .map_err(|err| format!("无法初始化 config.yaml（{}）", err.kind()))?;
     let mut config = Config::read(&paths.config)?;
     #[cfg(windows)]
     let store_fake_ip = config.stores_fake_ip();

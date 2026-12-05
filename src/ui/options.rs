@@ -7,8 +7,9 @@ use eframe::egui::{
 
 use crate::{
     core::{Action, Managed},
+    desktop,
     model::{CoreStatus, Dashboard},
-    settings::{Accent, Preferences, Settings, Theme},
+    settings::{Accent, CloseBehavior, Preferences, Settings, Theme},
 };
 
 use super::{
@@ -22,8 +23,8 @@ const SELECT_WIDTH: f32 = 180.0;
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 enum Section {
     #[default]
+    General,
     Appearance,
-    Theme,
     Window,
     Core,
     Files,
@@ -31,8 +32,8 @@ enum Section {
 
 impl Section {
     const ALL: [Self; 5] = [
+        Self::General,
         Self::Appearance,
-        Self::Theme,
         Self::Window,
         Self::Core,
         Self::Files,
@@ -40,8 +41,8 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
+            Self::General => "通用",
             Self::Appearance => "外观",
-            Self::Theme => "主题",
             Self::Window => "窗口",
             Self::Core => "内核",
             Self::Files => "文件",
@@ -50,8 +51,8 @@ impl Section {
 
     fn icon(self) -> Icon {
         match self {
+            Self::General => Icon::Options,
             Self::Appearance => Icon::Appearance,
-            Self::Theme => Icon::Theme,
             Self::Window => Icon::Maximize,
             Self::Core => Icon::Core,
             Self::Files => Icon::Folder,
@@ -60,8 +61,13 @@ impl Section {
 
     fn rows(self) -> &'static [Entry] {
         match self {
-            Self::Appearance => &[Entry::Accent, Entry::Zoom],
-            Self::Theme => &[Entry::Theme],
+            Self::General => &[
+                Entry::Autostart,
+                Entry::SilentStart,
+                Entry::CloseBehavior,
+                Entry::AutoElevate,
+            ],
+            Self::Appearance => &[Entry::Theme, Entry::Accent, Entry::Zoom],
             Self::Window => &[Entry::RememberSize, Entry::SystemFrame],
             Self::Core => &[Entry::Core],
             Self::Files => &[Entry::Config, Entry::ConfigDirectory, Entry::WorkDirectory],
@@ -71,6 +77,10 @@ impl Section {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Entry {
+    Autostart,
+    SilentStart,
+    CloseBehavior,
+    AutoElevate,
     Accent,
     Zoom,
     Theme,
@@ -85,6 +95,10 @@ enum Entry {
 impl Entry {
     fn title(self) -> &'static str {
         match self {
+            Self::Autostart => "随系统启动",
+            Self::SilentStart => "静默启动",
+            Self::CloseBehavior => "关闭后行为",
+            Self::AutoElevate => "自提权至管理员",
             Self::Accent => "主题色",
             Self::Zoom => "界面缩放",
             Self::Theme => "主题",
@@ -99,6 +113,10 @@ impl Entry {
 
     fn keywords(self) -> &'static str {
         match self {
+            Self::Autostart => "登录 开机 自启",
+            Self::SilentStart => "托盘 后台 隐藏",
+            Self::CloseBehavior => "退出 托盘",
+            Self::AutoElevate => "tun uac 提权 权限",
             Self::Accent => "颜色 强调色 调色板 恢复默认 accent",
             Self::Zoom => "比例 dpi scale zoom",
             Self::Theme => "简约 深色 浅色 iridium dark light",
@@ -119,6 +137,13 @@ pub struct Options {
     transition: Transition,
     reveal: Option<Reveal>,
     error: Option<String>,
+    general: General,
+}
+
+#[derive(Default)]
+struct General {
+    autostart: Option<bool>,
+    error: Option<String>,
 }
 
 struct Reveal {
@@ -127,6 +152,10 @@ struct Reveal {
 }
 
 impl Options {
+    pub fn set_desktop_error(&mut self, error: Option<String>) {
+        self.general.error = error;
+    }
+
     pub fn enter(&mut self, core: bool) {
         self.query.clear();
         self.reveal = None;
@@ -191,6 +220,7 @@ impl Options {
             section,
             reveal,
             error,
+            general,
             ..
         } = self;
         scroll.id_salt(*section).show(ui, |ui| {
@@ -200,31 +230,44 @@ impl Options {
                     highlight(ui, colors, reveal, Entry::Core, rect);
                 } else {
                     let rows = section.rows();
-                    colors
-                        .card(0)
-                        .inner_margin(Margin::symmetric(12, 0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for (index, &entry) in rows.iter().enumerate() {
-                                let rect = render_row(
-                                    ui,
-                                    colors,
-                                    entry,
-                                    &mut preferences.values,
-                                    managed,
-                                    error,
-                                );
-                                highlight(ui, colors, reveal, entry, rect);
-                                if index + 1 < rows.len() {
-                                    ui.painter().hline(
-                                        rect.x_range(),
-                                        rect.bottom(),
-                                        Stroke::new(1.0_f32, colors.line),
+                    let enabled =
+                        *section != Section::General || (desktop::SUPPORTED && data.owns_instance);
+                    ui.add_enabled_ui(enabled, |ui| {
+                        colors
+                            .card(0)
+                            .inner_margin(Margin::symmetric(12, 0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for (index, &entry) in rows.iter().enumerate() {
+                                    let rect = render_row(
+                                        ui,
+                                        colors,
+                                        entry,
+                                        &mut preferences.values,
+                                        managed,
+                                        error,
+                                        general,
                                     );
+                                    highlight(ui, colors, reveal, entry, rect);
+                                    if index + 1 < rows.len() {
+                                        ui.painter().hline(
+                                            rect.x_range(),
+                                            rect.bottom(),
+                                            Stroke::new(1.0_f32, colors.line),
+                                        );
+                                    }
                                 }
-                            }
-                        });
+                            });
+                    });
+                    if *section == Section::General {
+                        if !desktop::SUPPORTED {
+                            widgets::caption(ui, "这些选项目前仅支持 Windows", colors);
+                        }
+                        if let Some(error) = &general.error {
+                            ui.label(RichText::new(error).size(12.0).color(colors.red));
+                        }
+                    }
                 }
                 if let Some(error) = preferences.error() {
                     ui.label(RichText::new(error).size(12.0).color(colors.red));
@@ -364,9 +407,53 @@ fn render_row(
     settings: &mut Settings,
     managed: &Managed,
     error: &mut Option<String>,
+    general: &mut General,
 ) -> Rect {
     let label = entry.title();
     match entry {
+        Entry::Autostart => {
+            if general.autostart.is_none() && ui.is_enabled() {
+                general.autostart = Some(match desktop::autostart_enabled() {
+                    Ok(enabled) => enabled,
+                    Err(error) => {
+                        general.error = Some(format!("无法读取系统启动项（{error}）"));
+                        false
+                    }
+                });
+            }
+            let previous = general.autostart.unwrap_or(false);
+            let mut enabled = previous;
+            let rect = widgets::toggle_row(ui, &mut enabled, label, ROW_HEIGHT, colors);
+            if previous != enabled {
+                match desktop::set_autostart(enabled) {
+                    Ok(()) => {
+                        general.autostart = Some(enabled);
+                        general.error = None;
+                    }
+                    Err(error) => general.error = Some(format!("无法更新系统启动项（{error}）")),
+                }
+            }
+            rect
+        }
+        Entry::SilentStart => {
+            widgets::toggle_row(ui, &mut settings.start_hidden, label, ROW_HEIGHT, colors)
+        }
+        Entry::CloseBehavior => setting_row(ui, entry, |ui| {
+            widgets::select(
+                "close-behavior",
+                settings.close_behavior.label(),
+                SELECT_WIDTH.min(ui.available_width()),
+                colors,
+            )
+            .show_ui(ui, |ui| {
+                for behavior in CloseBehavior::ALL {
+                    ui.selectable_value(&mut settings.close_behavior, behavior, behavior.label());
+                }
+            });
+        }),
+        Entry::AutoElevate => {
+            widgets::toggle_row(ui, &mut settings.auto_elevate, label, ROW_HEIGHT, colors)
+        }
         Entry::Accent => setting_row(ui, entry, |ui| {
             accent_picker(ui, colors, label, &mut settings.accent);
         }),

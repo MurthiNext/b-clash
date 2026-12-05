@@ -83,6 +83,28 @@ pub struct Settings {
     pub remember_window: bool,
     pub window_size: Option<[u32; 2]>,
     pub window_maximized: bool,
+    pub start_hidden: bool,
+    pub close_behavior: CloseBehavior,
+    pub auto_elevate: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloseBehavior {
+    #[default]
+    Exit,
+    Tray,
+}
+
+impl CloseBehavior {
+    pub const ALL: [Self; 2] = [Self::Exit, Self::Tray];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Exit => "直接退出",
+            Self::Tray => "挂在托盘",
+        }
+    }
 }
 
 impl Default for Settings {
@@ -95,6 +117,9 @@ impl Default for Settings {
             remember_window: true,
             window_size: None,
             window_maximized: false,
+            start_hidden: false,
+            close_behavior: CloseBehavior::Exit,
+            auto_elevate: false,
         }
     }
 }

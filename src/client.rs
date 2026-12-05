@@ -6,7 +6,7 @@ use std::{
 use eframe::egui;
 use futures_util::StreamExt;
 use reqwest::{Method, StatusCode, header::AUTHORIZATION};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{sync::mpsc, time};
 use tokio_tungstenite::{
     connect_async_with_config,
@@ -17,7 +17,10 @@ use tokio_tungstenite::{
 
 use crate::{
     config::Controller,
-    model::{Connections, CoreStatus, Dashboard, Feed, LOG_LIMIT, Log, TRAFFIC_SAMPLES, Traffic},
+    model::{
+        Connections, CoreStatus, Dashboard, Feed, LOG_LIMIT, Log, RoutingMode, TRAFFIC_SAMPLES,
+        Traffic,
+    },
     traffic::TrafficRecorder,
 };
 
@@ -59,6 +62,7 @@ impl Api {
         &self,
         source: &Source,
         commands: &mut mpsc::Receiver<Selection>,
+        modes: &mut mpsc::Receiver<RoutingMode>,
         recorder: &mut TrafficRecorder,
     ) {
         let started = time::Instant::now();
@@ -86,9 +90,48 @@ impl Api {
             self.poll(source, "providers/proxies", 4, |data| &mut data
                 .proxy_providers),
             self.proxies(source, commands),
+            self.routing_mode(source, modes),
             self.stream(source, "traffic", TRAFFIC),
             self.logs(source),
         );
+    }
+
+    async fn routing_mode(&self, source: &Source, modes: &mut mpsc::Receiver<RoutingMode>) {
+        #[derive(Deserialize)]
+        struct Configs {
+            mode: RoutingMode,
+        }
+
+        let address = self
+            .controller
+            .endpoint
+            .join("configs")
+            .expect("API path is valid");
+        let mut refresh = time::interval(Duration::from_secs(4));
+        refresh.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = refresh.tick() => {
+                    let result = self.get::<Configs>("configs").await.map(|config| config.mode);
+                    source.update(|data| data.routing_mode.update(result));
+                }
+                mode = modes.recv() => {
+                    let Some(mode) = mode else { return };
+                    let result = self.send(
+                        self.request(Method::PATCH, address.clone())
+                            .json(&serde_json::json!({ "mode": mode })),
+                    ).await;
+                    source.update(|data| {
+                        data.changing_mode = false;
+                        data.mode_error = result.err();
+                        if data.mode_error.is_none() {
+                            data.routing_mode.update(Ok(mode));
+                        }
+                    });
+                    refresh.reset();
+                }
+            }
+        }
     }
 
     async fn connections(&self, source: &Source, recorder: &mut TrafficRecorder) {

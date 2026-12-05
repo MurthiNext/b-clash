@@ -8,14 +8,16 @@ mod widgets;
 use std::io;
 
 use eframe::egui::{
-    self, Align, ColorImage, CursorIcon, Frame, IconData, Layout, Margin, Rect, ResizeDirection,
-    RichText, Sense, TextureHandle, TextureOptions, UiBuilder, Vec2, ViewportCommand,
+    self, Align, Button, ColorImage, CursorIcon, Frame, IconData, Label, Layout, Margin, Rect,
+    ResizeDirection, RichText, Sense, TextureHandle, TextureOptions, UiBuilder, Vec2,
+    ViewportCommand,
 };
 
 use crate::{
     core::{Managed, Paths},
-    model::{CoreStatus, Dashboard},
-    settings::Preferences,
+    desktop,
+    model::{CoreStatus, Dashboard, RoutingMode},
+    settings::{CloseBehavior, Preferences, Settings},
 };
 
 use options::Options;
@@ -79,6 +81,8 @@ pub struct App {
     proxy_icons: ProxyIcons,
     options: Options,
     preferences: Preferences,
+    tray: Option<desktop::Tray>,
+    exiting: bool,
     palette: Palette,
     window_minimum: Option<(f32, Vec2)>,
     owns_instance: bool,
@@ -91,6 +95,8 @@ impl App {
         paths: Paths,
         icon: IconData,
         preferences: Preferences,
+        hidden: bool,
+        startup_error: Option<String>,
     ) -> io::Result<Self> {
         let saved = preferences.values;
         let palette = Palette::new(saved.theme, saved.accent);
@@ -99,6 +105,29 @@ impl App {
         cc.egui_ctx.set_zoom_factor(saved.scale());
         #[cfg(windows)]
         set_window_corners(cc, saved.system_frame);
+        let mut options = Options::default();
+        let show_general = startup_error.is_some();
+        options.set_desktop_error(startup_error);
+        let tray = if desktop::SUPPORTED {
+            match desktop::Tray::new(cc) {
+                Ok(tray) => {
+                    if let Err(error) = tray.set_enabled(uses_tray(saved)) {
+                        options.set_desktop_error(Some(error.to_string()));
+                    }
+                    Some(tray)
+                }
+                Err(error) => {
+                    options.set_desktop_error(Some(format!("无法初始化系统托盘（{error}）")));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if hidden && !tray.as_ref().is_some_and(desktop::Tray::hide) {
+            cc.egui_ctx
+                .send_viewport_cmd(ViewportCommand::Visible(true));
+        }
         let logo = cc.egui_ctx.load_texture(
             "B Clash",
             ColorImage::from_rgba_unmultiplied(
@@ -120,13 +149,19 @@ impl App {
         Ok(Self {
             managed,
             logo,
-            page: Page::default(),
+            page: if show_general {
+                Page::Options
+            } else {
+                Page::default()
+            },
             return_page: Page::default(),
             transition: Transition::default(),
             pages: Pages::default(),
             proxy_icons,
-            options: Options::default(),
+            options,
             preferences,
+            tray,
+            exiting: false,
             palette,
             window_minimum: None,
             owns_instance: false,
@@ -151,7 +186,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         palette: Palette,
-        data: &Dashboard,
+        data: &mut Dashboard,
         custom_frame: bool,
         maximized: bool,
     ) {
@@ -198,6 +233,8 @@ impl App {
                     }
                     ui.add_space(7.0);
                     ui.separator();
+                    ui.add_space(5.0);
+                    routing_mode_control(ui, palette, data, &self.managed.mode);
                     ui.add_space(7.0);
                     options::status(ui, palette, data);
                     ui.add_space(8.0);
@@ -304,6 +341,26 @@ impl App {
             self.navigate(&ctx, Page::Options, true);
         }
     }
+
+    fn elevate(&mut self, ctx: &egui::Context) {
+        self.preferences.flush(self.owns_instance);
+        if self.preferences.error().is_some() {
+            self.preferences.values.auto_elevate = false;
+            return;
+        }
+        match desktop::request_elevation(&self.managed.paths.work) {
+            Ok(()) => {
+                self.exiting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Err(error) => {
+                self.preferences.values.auto_elevate = false;
+                self.preferences.flush(self.owns_instance);
+                self.options
+                    .set_desktop_error(Some(desktop::elevation_error(error)));
+            }
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -311,6 +368,12 @@ impl eframe::App for App {
         let previous = self.preferences.values;
         let palette = self.palette;
         let viewport = ctx.input(|input| input.viewport().clone());
+        if self.tray.as_ref().is_some_and(desktop::Tray::is_hidden) {
+            if !viewport.close_requested() {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
+            return;
+        }
         let maximized = viewport.maximized.unwrap_or(false);
         let minimized = viewport.minimized.unwrap_or(false);
         let size = ctx.input(|input| input.viewport_rect().size());
@@ -342,7 +405,7 @@ impl eframe::App for App {
                 self.pages.reset_session();
                 self.proxy_icons.clear();
             }
-            self.sidebar(ctx, palette, &data, custom_frame, maximized);
+            self.sidebar(ctx, palette, &mut data, custom_frame, maximized);
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(palette.sidebar))
                 .show(ctx, |ui| {
@@ -374,11 +437,90 @@ impl eframe::App for App {
             set_window_corners(_frame, values.system_frame);
             ctx.request_repaint();
         }
+        if uses_tray(*values) != uses_tray(previous)
+            && let Some(tray) = &self.tray
+        {
+            self.options.set_desktop_error(
+                tray.set_enabled(uses_tray(*values))
+                    .err()
+                    .map(|e| e.to_string()),
+            );
+        }
+        if desktop::SUPPORTED
+            && values.auto_elevate
+            && !previous.auto_elevate
+            && !desktop::is_elevated()
+        {
+            self.elevate(ctx);
+        }
         if viewport.close_requested() {
+            if self.preferences.values.close_behavior == CloseBehavior::Tray
+                && !self.exiting
+                && self
+                    .tray
+                    .as_ref()
+                    .is_some_and(|tray| !tray.exit_requested() && tray.hide())
+            {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
             self.preferences.flush(self.owns_instance);
         } else if let Some(after) = self.preferences.schedule_save(previous, self.owns_instance) {
             ctx.request_repaint_after(after);
         }
+    }
+}
+
+fn uses_tray(settings: Settings) -> bool {
+    settings.start_hidden || settings.close_behavior == CloseBehavior::Tray
+}
+
+fn routing_mode_control(
+    ui: &mut egui::Ui,
+    palette: Palette,
+    data: &mut Dashboard,
+    sender: &tokio::sync::mpsc::Sender<RoutingMode>,
+) {
+    let current = data.routing_mode.value;
+    let ready = matches!(data.core, CoreStatus::Running)
+        && current.is_some()
+        && data.routing_mode.error.is_none()
+        && !data.changing_mode;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().button_padding.x = 3.0;
+        let width = (ui.available_width() - 6.0).max(0.0) / 3.0;
+        for mode in RoutingMode::ALL {
+            let selected = Some(mode) == current;
+            let button = Button::selectable(selected, RichText::new(mode.label()).size(12.0))
+                .min_size(Vec2::new(width, 25.0));
+            let response = ui.add_enabled(ready, button);
+            if !ready {
+                response.on_disabled_hover_text(if data.changing_mode {
+                    "正在切换模式…"
+                } else {
+                    data.routing_mode.error.as_deref().unwrap_or("等待内核模式")
+                });
+            } else if response.clicked() && !selected {
+                if sender.try_send(mode).is_ok() {
+                    data.changing_mode = true;
+                    data.mode_error = None;
+                } else {
+                    data.mode_error = Some("无法提交模式切换请求".into());
+                }
+            }
+        }
+    });
+    if let Some(error) = &data.mode_error {
+        ui.add(
+            Label::new(
+                RichText::new("模式切换失败")
+                    .size(11.0)
+                    .color(palette.orange),
+            )
+            .truncate()
+            .selectable(false),
+        )
+        .on_hover_text(error);
     }
 }
 

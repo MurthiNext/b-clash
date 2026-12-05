@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     client::Selection,
-    model::{Catalog, ConfiguredGroup, Dashboard, Proxy, ProxyProviders},
+    model::{Catalog, ConfiguredGroup, Dashboard, Proxy, ProxyProviders, RoutingMode},
 };
 
 use super::{
@@ -22,6 +22,7 @@ use super::{
 const GROUP_HEIGHT: f32 = 56.0;
 const CARD_HEIGHT: f32 = 64.0;
 const CARD_GAP: f32 = 8.0;
+const GLOBAL_GROUP: &str = "GLOBAL";
 
 #[derive(Default)]
 pub(super) struct Proxies {
@@ -52,16 +53,29 @@ impl Proxies {
             .enumerate()
             .map(|(index, group)| (group.name.as_str(), (index, group)))
             .collect();
+        let global_mode = data.routing_mode.value == Some(RoutingMode::Global);
         let mut groups: Vec<_> = catalog
             .proxies
             .iter()
-            .filter(|(_, proxy)| proxy.all.is_some() && !proxy.hidden)
+            .filter(|(name, proxy)| {
+                proxy.all.is_some()
+                    && if name.as_str() == GLOBAL_GROUP {
+                        global_mode
+                    } else {
+                        !proxy.hidden
+                    }
+            })
             .collect();
         groups.sort_by_key(|(name, proxy)| {
             let order = configured
                 .get(name.as_str())
                 .map_or(usize::MAX, |(index, _)| *index);
-            (order, name.as_str() == "GLOBAL", !proxy.selectable(), *name)
+            (
+                name.as_str() != GLOBAL_GROUP,
+                order,
+                !proxy.selectable(),
+                *name,
+            )
         });
         let Some((first, _)) = groups.first() else {
             empty(ui, colors, "没有可显示的代理组");
