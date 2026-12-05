@@ -97,20 +97,21 @@ impl Pages {
             empty(ui, colors, "config.yaml 的 log-level 为 silent");
             return;
         };
-        let feed = &mut data.logs;
-        feed_error(ui, colors, feed);
-        let Some(logs) = &mut feed.value else {
-            waiting(ui, colors, "正在订阅日志…", feed.error.is_some());
-            return;
-        };
-        let log_filter = self
+        let log_filter = *self
             .log_filter
             .get_or_insert(LogFilter::Level(kernel_level));
+        let mut selected = log_filter;
+        let failed = data.logs.error.is_some();
+        feed_error(ui, colors, &data.logs);
+        let Some(logs) = &mut data.logs.value else {
+            waiting(ui, colors, "正在订阅日志…", failed);
+            return;
+        };
         ui.horizontal(|ui| {
             widgets::search(ui, colors, &mut self.log_search, "搜索日志…", 205.0);
-            widgets::select("log-level", log_filter.label(), 100.0, colors).show_ui(ui, |ui| {
+            widgets::select("log-level", selected.label(), 100.0, colors).show_ui(ui, |ui| {
                 for filter in LogFilter::ALL {
-                    ui.selectable_value(log_filter, filter, filter.label());
+                    ui.selectable_value(&mut selected, filter, filter.label());
                 }
             });
             if ui
@@ -120,13 +121,14 @@ impl Pages {
                 logs.clear();
             }
         });
+        if selected != log_filter {
+            self.log_filter = Some(selected);
+        }
+        data.log_filter = selected.minimum();
         let query = self.log_search.trim().to_lowercase();
         let shown: Vec<_> = logs
             .iter()
-            .filter(|log| {
-                log_filter.includes(LogLevel::from_mihomo(&log.level))
-                    && matches(&query, &[&log.message])
-            })
+            .filter(|log| selected.includes(log.level()) && matches(&query, &[&log.message]))
             .collect();
         widgets::caption(
             ui,
@@ -151,7 +153,7 @@ impl Pages {
                     row.set_overline(true);
                     let log = shown[row.index()];
                     cell(&mut row, &log.time, colors.muted);
-                    let tint = match LogLevel::from_mihomo(&log.level) {
+                    let tint = match log.level() {
                         Some(LogLevel::Warn) => colors.orange,
                         Some(LogLevel::Error) => colors.red,
                         Some(LogLevel::Info) => colors.accent_text,
@@ -702,10 +704,17 @@ impl LogFilter {
         }
     }
 
+    fn minimum(self) -> Option<LogLevel> {
+        match self {
+            Self::All => None,
+            Self::Level(level) => Some(level),
+        }
+    }
+
     fn includes(self, level: Option<LogLevel>) -> bool {
         match self {
             Self::All => true,
-            Self::Level(selected) => level == Some(selected),
+            Self::Level(minimum) => level.is_some_and(|level| level >= minimum),
         }
     }
 }

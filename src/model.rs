@@ -52,6 +52,8 @@ pub struct Dashboard {
     pub traffic_history: Feed<TrafficTotals>,
     pub logs: Feed<VecDeque<Log>>,
     pub log_level: Option<LogLevel>,
+    // None 表示全部级别。
+    pub log_filter: Option<LogLevel>,
     pub switching: bool,
     pub switch_result: Option<Result<(), String>>,
 }
@@ -268,7 +270,13 @@ pub struct Log {
     pub message: String,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+impl Log {
+    pub fn level(&self) -> Option<LogLevel> {
+        LogLevel::from_mihomo(&self.level)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LogLevel {
     Debug,
     #[default]

@@ -69,6 +69,7 @@ impl Api {
         source.update(|data| {
             data.endpoint = Some(self.controller.endpoint.to_string());
             data.log_level = self.controller.log_level;
+            data.log_filter = self.controller.log_level;
         });
         loop {
             match self.get("version").await {
@@ -371,9 +372,21 @@ const LOGS: Stream<Log> = Stream {
         data.logs.value.get_or_insert_with(Default::default);
     },
     received: |data, log| {
+        let filter = data.log_filter;
+        let visible = |entry: &Log| {
+            filter.is_none_or(|minimum| entry.level().is_some_and(|level| level >= minimum))
+        };
+        let incoming = visible(&log);
         let history = data.logs.value.get_or_insert_with(Default::default);
         if history.len() >= LOG_LIMIT {
-            history.pop_back();
+            if let Some(index) = history.iter().rposition(|entry| !visible(entry)) {
+                let _ = history.remove(index);
+            } else if incoming {
+                history.pop_back();
+            } else {
+                // 缓冲区已被可见日志占满，丢弃不可见的新日志。
+                return;
+            }
         }
         history.push_front(log);
     },
