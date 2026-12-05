@@ -2,6 +2,7 @@ use std::{
     io,
     path::Path,
     process::{ExitStatus, Stdio},
+    time::Duration,
 };
 
 use tokio::process::{Child, Command};
@@ -12,6 +13,8 @@ pub struct Process {
     child: Child,
     #[cfg(windows)]
     _job: windows::Job,
+    #[cfg(windows)]
+    console: Option<windows::Console>,
 }
 
 impl Process {
@@ -20,6 +23,7 @@ impl Process {
         work: &Path,
         config: &Path,
         local: Option<&LocalController>,
+        #[cfg(windows)] store_fake_ip: bool,
     ) -> io::Result<Self> {
         let mut command = Command::new(binary);
         command
@@ -48,17 +52,29 @@ impl Process {
             command.env("CLASH_OVERRIDE_SECRET", &local.secret);
         }
         #[cfg(windows)]
-        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-
-        #[cfg(windows)]
         {
+            use windows_sys::Win32::System::Threading::{
+                CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+            };
+
+            let console = if store_fake_ip {
+                command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+                Some(windows::Console::acquire()?)
+            } else {
+                command.creation_flags(CREATE_NO_WINDOW);
+                None
+            };
             let job = windows::Job::new()?;
             let mut child = command.spawn()?;
             if let Err(error) = job.assign(&child) {
                 let _ = child.kill().await;
                 return Err(error);
             }
-            Ok(Self { child, _job: job })
+            Ok(Self {
+                child,
+                _job: job,
+                console,
+            })
         }
         #[cfg(unix)]
         {
@@ -73,15 +89,22 @@ impl Process {
     }
 
     pub async fn stop(&mut self) -> io::Result<()> {
-        #[cfg(unix)]
         if let Some(pid) = self.child.id() {
-            use nix::{
-                sys::signal::{Signal, kill},
-                unistd::Pid,
+            #[cfg(unix)]
+            let signaled = {
+                use nix::{
+                    sys::signal::{Signal, kill},
+                    unistd::Pid,
+                };
+                kill(Pid::from_raw(pid as i32), Signal::SIGTERM).is_ok()
             };
-            let _ = kill(Pid::from_raw(pid as i32), Signal::SIGTERM);
-            if let Ok(Ok(_)) =
-                tokio::time::timeout(std::time::Duration::from_secs(3), self.wait()).await
+            #[cfg(windows)]
+            let signaled = self
+                .console
+                .as_ref()
+                .is_some_and(|console| console.interrupt(pid));
+            if signaled
+                && let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(5), self.wait()).await
             {
                 return Ok(());
             }
@@ -94,17 +117,87 @@ impl Process {
 mod windows {
     use std::{
         io,
-        mem::size_of,
+        mem::{size_of, transmute},
         os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
         ptr,
     };
 
     use tokio::process::Child;
+    use windows_sys::Win32::System::Console::{
+        AllocConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent,
+        GetConsoleProcessList, GetConsoleWindow,
+    };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject,
     };
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+
+    pub struct Console {
+        owned: bool,
+    }
+
+    impl Console {
+        pub fn acquire() -> io::Result<Self> {
+            let mut attached = 0;
+            if unsafe { GetConsoleProcessList(&mut attached, 1) } != 0 {
+                return Ok(Self { owned: false });
+            }
+            if !Self::allocate_without_window() {
+                if unsafe { AllocConsole() } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let window = unsafe { GetConsoleWindow() };
+                if !window.is_null() {
+                    unsafe { ShowWindow(window, SW_HIDE) };
+                }
+            }
+            Ok(Self { owned: true })
+        }
+
+        fn allocate_without_window() -> bool {
+            #[repr(C)]
+            struct Options {
+                mode: i32,
+                use_show_window: i32,
+                show_window: u16,
+            }
+            type Allocate = unsafe extern "system" fn(*const Options, *mut i32) -> i32;
+            const NO_WINDOW: i32 = 2;
+
+            let kernel = unsafe { GetModuleHandleA(c"kernel32.dll".as_ptr().cast()) };
+            if kernel.is_null() {
+                return false;
+            }
+            // 旧版 Windows 没有 AllocConsoleWithOptions。
+            let Some(allocate) =
+                    (unsafe { GetProcAddress(kernel, c"AllocConsoleWithOptions".as_ptr().cast()) })
+            else {
+                return false;
+            };
+            let allocate: Allocate = unsafe { transmute(allocate) };
+            let options = Options {
+                mode: NO_WINDOW,
+                use_show_window: 0,
+                show_window: 0,
+            };
+            unsafe { allocate(&options, ptr::null_mut()) >= 0 }
+        }
+
+        pub fn interrupt(&self, group: u32) -> bool {
+            unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) != 0 }
+        }
+    }
+
+    impl Drop for Console {
+        fn drop(&mut self) {
+            if self.owned {
+                unsafe { FreeConsole() };
+            }
+        }
+    }
 
     pub struct Job(OwnedHandle);
 

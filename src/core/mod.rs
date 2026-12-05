@@ -223,6 +223,8 @@ async fn start(
             .map_err(|err| format!("无法初始化 config.yaml（{}）", err.kind()))?;
     }
     let mut config = Config::read(&paths.config)?;
+    #[cfg(windows)]
+    let store_fake_ip = config.stores_fake_ip();
     let proxy_groups = config.proxy_groups.take().unwrap_or_default();
     let binary = paths.binary();
     install::kernel(&binary, source).await?;
@@ -234,9 +236,16 @@ async fn start(
         data.core = CoreStatus::Starting;
         data.proxy_groups = proxy_groups;
     });
-    let process = Process::spawn(&binary, &paths.work, &paths.config, local.as_ref())
-        .await
-        .map_err(|err| format!("无法启动 mihomo（{}）", err.kind()))?;
+    let process = Process::spawn(
+        &binary,
+        &paths.work,
+        &paths.config,
+        local.as_ref(),
+        #[cfg(windows)]
+        store_fake_ip,
+    )
+    .await
+    .map_err(|err| format!("无法启动 mihomo（{}）", err.kind()))?;
     Ok((process, api))
 }
 

@@ -48,6 +48,8 @@ pub struct Config {
     secret: Option<String>,
     log_level: Option<String>,
     pub proxy_groups: Option<Vec<ConfiguredGroup>>,
+    #[cfg(windows)]
+    profile: Option<Value>,
 }
 
 impl Config {
@@ -73,6 +75,7 @@ impl Config {
                 .is_some_and(|mapping| mapping.contains_key("<<"))
         };
         if has_merge(&document)
+            || (cfg!(windows) && document.get("profile").is_some_and(has_merge))
             || document
                 .get("proxy-groups")
                 .and_then(Value::as_sequence)
@@ -87,6 +90,18 @@ impl Config {
                 .map(Option::unwrap_or_default)
                 .map_err(parse_error)
         }
+    }
+
+    #[cfg(windows)]
+    pub fn stores_fake_ip(&self) -> bool {
+        let Some(value) = self.profile.as_ref().and_then(|p| p.get("store-fake-ip")) else {
+            return false;
+        };
+        value.as_bool() == Some(true)
+            || matches!(
+                value.as_str(),
+                Some("yes" | "Yes" | "YES" | "on" | "On" | "ON" | "y" | "Y")
+            )
     }
 
     pub fn controller(self) -> Result<Controller, String> {

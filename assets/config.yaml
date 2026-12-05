@@ -1,5 +1,8 @@
 external-controller: "{{controller}}"
 secret: "{{secret}}"
 mode: rule
+profile:
+  store-selected: true
+  store-fake-ip: true
 rules:
   - MATCH,DIRECT
