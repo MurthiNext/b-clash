@@ -23,7 +23,7 @@ use tokio::{
 };
 
 use crate::{
-    client::{Api, Selection, Source},
+    client::{Api, Selection, Source, TestRequest},
     config::{Config, LocalController},
     model::{CoreStatus, Dashboard, RoutingMode, ToastKind},
     settings::GithubProxy,
@@ -104,6 +104,7 @@ pub struct Managed {
     pub dashboard: Arc<Mutex<Dashboard>>,
     pub select: mpsc::Sender<Selection>,
     pub mode: mpsc::Sender<RoutingMode>,
+    pub test: mpsc::Sender<TestRequest>,
     control: Option<mpsc::Sender<Action>>,
     supervisor: Option<JoinHandle<()>>,
     proxy: Arc<AtomicU8>,
@@ -125,6 +126,7 @@ impl Managed {
         let (control, actions) = mpsc::channel(1);
         let (select, selections) = mpsc::channel(1);
         let (mode, modes) = mpsc::channel(1);
+        let (test, tests) = mpsc::channel(1);
         let proxy = Arc::new(AtomicU8::new(proxy.code()));
         let supervisor = runtime.spawn(supervise(
             paths.clone(),
@@ -132,6 +134,7 @@ impl Managed {
             actions,
             selections,
             modes,
+            tests,
             proxy.clone(),
         ));
         Ok(Self {
@@ -139,6 +142,7 @@ impl Managed {
             dashboard,
             select,
             mode,
+            test,
             control: Some(control),
             supervisor: Some(supervisor),
             proxy,
@@ -176,6 +180,7 @@ async fn supervise(
     mut actions: mpsc::Receiver<Action>,
     mut selections: mpsc::Receiver<Selection>,
     mut modes: mpsc::Receiver<RoutingMode>,
+    mut tests: mpsc::Receiver<TestRequest>,
     proxy: Arc<AtomicU8>,
 ) {
     let mut next = Some(Action::Start);
@@ -218,6 +223,7 @@ async fn supervise(
         };
         while selections.try_recv().is_ok() {}
         while modes.try_recv().is_ok() {}
+        while tests.try_recv().is_ok() {}
 
         let command = tokio::select! {
             result = process.wait() => {
@@ -232,7 +238,7 @@ async fn supervise(
                 continue;
             }
             command = actions.recv() => command,
-            () = api.observe(&source, &mut selections, &mut modes, &mut traffic) => None,
+            () = api.observe(&source, &mut selections, &mut modes, &mut tests, &mut traffic) => None,
         };
         reset(&source, CoreStatus::Stopping);
         traffic.finish_session(&source);

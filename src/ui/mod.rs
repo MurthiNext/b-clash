@@ -2,6 +2,7 @@ mod options;
 mod pages;
 mod proxies;
 mod proxy_icons;
+mod test_button;
 mod theme;
 mod widgets;
 
@@ -31,6 +32,7 @@ use theme::Palette;
 use widgets::{Icon, Transition, WindowControl};
 
 const TITLE_HEIGHT: f32 = 44.0;
+const PAGE_MARGIN_BOTTOM: f32 = 14.0;
 const TOAST_ENTER: Duration = Duration::from_millis(380);
 const TOAST_EXIT: Duration = Duration::from_millis(320);
 const TOAST_HEIGHT: f32 = 36.0;
@@ -307,7 +309,7 @@ impl App {
                 left: gutter,
                 right: gutter,
                 top: 10,
-                bottom: 14,
+                bottom: PAGE_MARGIN_BOTTOM as i8,
             })
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
@@ -342,6 +344,7 @@ impl App {
                                 palette,
                                 data,
                                 &self.managed.select,
+                                &self.managed.test,
                                 &mut self.proxy_icons,
                             ),
                             Page::Rules => self.pages.rules(ui, palette, &data.rules),
@@ -428,7 +431,15 @@ impl eframe::App for App {
                 .show(ctx, |ui| {
                     self.workspace(ui, palette, &mut data, custom_frame, maximized);
                 });
-            show_toasts(ctx, &mut data);
+            let toast_bottom = if self.page == Page::Proxies
+                && matches!(data.core, CoreStatus::Running)
+                && data.proxies.value.is_some()
+            {
+                test_button::TOAST_CLEARANCE
+            } else {
+                TOAST_BOTTOM
+            };
+            show_toasts(ctx, &mut data, toast_bottom);
         }
         if self.preferences.values.github_proxy != previous.github_proxy {
             self.managed
@@ -496,7 +507,7 @@ fn uses_tray(settings: Settings) -> bool {
     settings.start_hidden || settings.close_behavior == CloseBehavior::Tray
 }
 
-fn show_toasts(ctx: &egui::Context, data: &mut Dashboard) {
+fn show_toasts(ctx: &egui::Context, data: &mut Dashboard, bottom: f32) {
     let now = Instant::now();
     let dt = ctx.input(|input| input.stable_dt).clamp(0.0, 0.1);
     data.toasts.retain(|toast| {
@@ -510,7 +521,7 @@ fn show_toasts(ctx: &egui::Context, data: &mut Dashboard) {
     let max_text = (content_width - TOAST_PADDING).max(24.0);
     for (index, toast) in data.toasts.iter_mut().enumerate() {
         let age = now.duration_since(toast.created);
-        let target = TOAST_BOTTOM + TOAST_STEP * index as f32;
+        let target = bottom + TOAST_STEP * index as f32;
         let smoothing = 1.0 - (-dt * 18.0).exp();
         let shown = toast.shown_y.get_or_insert(target);
         *shown += (target - *shown) * smoothing;

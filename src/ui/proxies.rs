@@ -8,13 +8,17 @@ use eframe::egui::{
 use tokio::sync::mpsc;
 
 use crate::{
-    client::Selection,
-    model::{Catalog, ConfiguredGroup, Dashboard, Proxy, ProxyProviders, RoutingMode},
+    client::{Selection, TestRequest},
+    model::{
+        Catalog, ConfiguredGroup, Dashboard, GLOBAL_GROUP, Proxy, ProxyProviders, RoutingMode,
+        TestProgress,
+    },
 };
 
 use super::{
     pages::{empty, feed_error, notice, waiting},
     proxy_icons::ProxyIcons,
+    test_button,
     theme::{self, Palette},
     widgets::{self, Icon},
 };
@@ -22,7 +26,6 @@ use super::{
 const GROUP_HEIGHT: f32 = 56.0;
 const CARD_HEIGHT: f32 = 64.0;
 const CARD_GAP: f32 = 8.0;
-const GLOBAL_GROUP: &str = "GLOBAL";
 
 #[derive(Default)]
 pub(super) struct Proxies {
@@ -36,12 +39,16 @@ impl Proxies {
         ui: &mut Ui,
         colors: Palette,
         data: &mut Dashboard,
-        sender: &mpsc::Sender<Selection>,
+        select: &mpsc::Sender<Selection>,
+        test: &mpsc::Sender<TestRequest>,
         icons: &mut ProxyIcons,
     ) {
         feed_error(ui, colors, &data.proxies);
         if let Some(Err(error)) = &data.switch_result {
             notice(ui, colors, &format!("切换代理失败：{error}"));
+        }
+        if let Some(error) = &data.test_error {
+            notice(ui, colors, error);
         }
         let Some(catalog) = &data.proxies.value else {
             waiting(ui, colors, "正在读取代理组…", data.proxies.error.is_some());
@@ -96,10 +103,11 @@ impl Proxies {
                 .value
                 .as_ref()
                 .filter(|_| data.proxy_providers.error.is_none()),
+            tested: &data.tested,
         };
         let ready = !data.switching && data.proxies.error.is_none();
         let width = ui.available_width();
-        let selection = if width < 420.0 {
+        let (selection, content_right) = if width < 420.0 {
             ui.horizontal(|ui| {
                 widgets::caption(ui, "代理组", colors);
                 let width = (ui.available_width() - 28.0).clamp(0.0, 230.0);
@@ -143,10 +151,20 @@ impl Proxies {
         if self.group != *displayed {
             data.switch_result = None;
         }
+        if test_button::show(ui, colors, data.testing.as_ref(), content_right)
+            && data.testing.is_none()
+        {
+            if test.try_send(TestRequest).is_ok() {
+                data.test_error = None;
+                data.testing = Some(TestProgress::default());
+            } else {
+                data.test_error = Some("无法提交测速请求，请重新连接".into());
+            }
+        }
         let Some(selection) = selection else {
             return;
         };
-        if sender.try_send(selection).is_ok() {
+        if select.try_send(selection).is_ok() {
             data.switching = true;
             data.switch_result = None;
         } else {
@@ -169,7 +187,7 @@ impl Proxies {
         ready: bool,
         switching: bool,
         icons: &mut ProxyIcons,
-    ) -> Option<Selection> {
+    ) -> (Option<Selection>, f32) {
         let group = &view.catalog.proxies[&self.group];
         let mut available = 0;
         let all = group.all.as_deref().unwrap_or_default();
@@ -179,7 +197,7 @@ impl Proxies {
         let mut members = Vec::with_capacity(all.len());
         for name in all {
             let proxy = view.get(name);
-            let latency = view.latency(proxy, &group.test_url);
+            let latency = view.latency(name, proxy, &group.test_url);
             available += usize::from(matches!(latency, Latency::Measured(_)));
             members.push(Member {
                 name,
@@ -260,7 +278,7 @@ impl Proxies {
                     "没有匹配的节点"
                 },
             );
-            return selection;
+            return (selection, ui.max_rect().right());
         }
 
         let mut scroll = ScrollArea::vertical()
@@ -272,39 +290,40 @@ impl Proxies {
         let grid_width = ui.available_width() - ui.spacing().scroll.allocated_width();
         let columns = (((grid_width + CARD_GAP) / (216.0 + CARD_GAP)) as usize).clamp(1, 3);
         ui.spacing_mut().item_spacing.y = CARD_GAP;
-        scroll.show_rows(
-            ui,
-            CARD_HEIGHT,
-            members.len().div_ceil(columns),
-            |ui, rows| {
-                let width = (ui.available_width() - CARD_GAP * (columns - 1) as f32).max(0.0)
-                    / columns as f32;
-                for row in rows {
-                    let start = row * columns;
-                    let end = (start + columns).min(members.len());
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), CARD_HEIGHT),
-                        Layout::left_to_right(Align::Min),
-                        |ui| {
-                            for (column, member) in members[start..end].iter().enumerate() {
-                                let clicked = ui
-                                    .push_id((member.name, start + column), |ui| {
-                                        member.card(ui, colors, view, group, width, can_switch)
-                                    })
-                                    .inner;
-                                if clicked {
-                                    selection = Some(Selection::Choose {
-                                        group: self.group.clone(),
-                                        member: member.name.to_owned(),
-                                    });
-                                }
-                            }
-                        },
-                    );
+        let visible_rows = members.len().div_ceil(columns);
+        let content_height = visible_rows as f32 * (CARD_HEIGHT + CARD_GAP) - CARD_GAP;
+        let reserved_rows = usize::from(content_height + CARD_HEIGHT > ui.available_height());
+        let output = scroll.show_rows(ui, CARD_HEIGHT, visible_rows + reserved_rows, |ui, rows| {
+            let width = (grid_width - CARD_GAP * (columns - 1) as f32).max(0.0) / columns as f32;
+            for row in rows {
+                if row >= visible_rows {
+                    continue;
                 }
-            },
-        );
-        selection
+                let start = row * columns;
+                let end = (start + columns).min(members.len());
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), CARD_HEIGHT),
+                    Layout::left_to_right(Align::Min),
+                    |ui| {
+                        for (column, member) in members[start..end].iter().enumerate() {
+                            let clicked = ui
+                                .push_id((member.name, start + column), |ui| {
+                                    member.card(ui, colors, view, group, width, can_switch)
+                                })
+                                .inner;
+                            if clicked {
+                                selection = Some(Selection::Choose {
+                                    group: self.group.clone(),
+                                    member: member.name.to_owned(),
+                                });
+                            }
+                        }
+                    },
+                );
+            }
+        });
+        let content_right = output.inner_rect.left() + grid_width;
+        (selection, content_right)
     }
 }
 
@@ -403,7 +422,7 @@ fn group_card(
     let title = text_job(name, 14.0, colors.text);
     paint_line(ui, left, right, rect.top() + 17.0, title);
 
-    let latency = view.latency(Some(group), &group.test_url);
+    let latency = view.latency(name, Some(group), &group.test_url);
     let bottom = rect.bottom() - 17.0;
     let details_right = match latency {
         Latency::Measured(_) | Latency::Unavailable => {
@@ -544,6 +563,7 @@ struct ProxyView<'a> {
     catalog: &'a Catalog,
     configured: HashMap<&'a str, (usize, &'a ConfiguredGroup)>,
     providers: Option<&'a ProxyProviders>,
+    tested: &'a HashMap<String, u16>,
 }
 
 impl<'a> ProxyView<'a> {
@@ -588,12 +608,20 @@ impl<'a> ProxyView<'a> {
             .join(" → ")
     }
 
-    fn latency(&self, proxy: Option<&'a Proxy>, test_url: &'a str) -> Latency {
+    fn latency(&self, name: &str, proxy: Option<&'a Proxy>, test_url: &'a str) -> Latency {
         let Some(proxy) = proxy else {
-            return Latency::Unknown;
+            return self.tested_latency(name).unwrap_or(Latency::Unknown);
         };
-        let proxies = std::iter::once(Some(proxy)).chain(self.hops(proxy).map(|(_, next)| next));
+        let mut leaf = name;
+        for (hop, _) in self.hops(proxy) {
+            leaf = hop;
+        }
+        if let Some(latency) = self.tested_latency(leaf) {
+            return latency;
+        }
+
         let mut url = test_url;
+        let proxies = std::iter::once(Some(proxy)).chain(self.hops(proxy).map(|(_, next)| next));
         for proxy in proxies {
             let Some(proxy) = proxy else {
                 return Latency::Unknown;
@@ -608,6 +636,15 @@ impl<'a> ProxyView<'a> {
             }
         }
         Latency::Untested
+    }
+
+    fn tested_latency(&self, name: &str) -> Option<Latency> {
+        let delay = *self.tested.get(name)?;
+        Some(if delay == 0 {
+            Latency::Unavailable
+        } else {
+            Latency::Measured(delay)
+        })
     }
 }
 

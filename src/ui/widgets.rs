@@ -25,6 +25,7 @@ pub enum Icon {
     Check = 0xf00c,
     Info = 0xf05a,
     Warning = 0xf071,
+    Gauge = 0xf3fd,
 }
 
 impl Icon {

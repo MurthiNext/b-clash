@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -10,6 +10,7 @@ use crate::traffic::TrafficTotals;
 pub const TRAFFIC_SAMPLES: usize = 60;
 pub const LOG_LIMIT: usize = 500;
 pub const TOAST_LIMIT: usize = 3;
+pub const GLOBAL_GROUP: &str = "GLOBAL";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -87,7 +88,27 @@ pub struct Dashboard {
     pub log_filter: Option<LogLevel>,
     pub switching: bool,
     pub switch_result: Option<Result<(), String>>,
+    pub testing: Option<TestProgress>,
+    pub tested: HashMap<String, u16>,
+    pub test_error: Option<String>,
     pub toasts: VecDeque<Toast>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct TestProgress {
+    pub total: usize,
+    pub done: usize,
+    pub available: usize,
+}
+
+impl TestProgress {
+    pub fn fraction(self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            self.done as f32 / self.total as f32
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,12 +175,26 @@ pub struct ConfiguredGroup {
 #[derive(Deserialize)]
 pub struct ProxyProviders {
     #[serde(rename = "providers", deserialize_with = "index_provider_proxies")]
-    by_name: BTreeMap<String, Option<Proxy>>,
+    by_name: BTreeMap<String, ProviderEntry>,
+}
+
+struct ProviderEntry {
+    provider: String,
+    test_url: Option<String>,
+    proxy: Option<Proxy>,
 }
 
 impl ProxyProviders {
     pub fn get(&self, name: &str) -> Option<&Proxy> {
-        self.by_name.get(name)?.as_ref()
+        self.by_name.get(name)?.proxy.as_ref()
+    }
+
+    pub fn provider(&self, name: &str) -> Option<&str> {
+        Some(self.by_name.get(name)?.provider.as_str())
+    }
+
+    pub fn test_url(&self, name: &str) -> Option<&str> {
+        self.by_name.get(name)?.test_url.as_deref()
     }
 }
 
@@ -167,28 +202,36 @@ impl ProxyProviders {
 #[serde(rename_all = "camelCase")]
 struct ProxyProvider {
     vehicle_type: String,
+    test_url: Option<String>,
     proxies: Option<Vec<Proxy>>,
 }
 
 fn index_provider_proxies<'de, D>(
     deserializer: D,
-) -> Result<BTreeMap<String, Option<Proxy>>, D::Error>
+) -> Result<BTreeMap<String, ProviderEntry>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let providers = BTreeMap::<String, ProxyProvider>::deserialize(deserializer)?;
     let mut by_name = BTreeMap::new();
-    for provider in providers
-        .into_values()
-        .filter(|p| p.vehicle_type != "Compatible")
-    {
-        for mut proxy in provider.proxies.unwrap_or_default() {
+    for (provider, provider_config) in providers {
+        if provider_config.vehicle_type == "Compatible" {
+            continue;
+        }
+        let test_url = provider_config
+            .test_url
+            .filter(|url| !url.trim().is_empty());
+        for mut proxy in provider_config.proxies.unwrap_or_default() {
             if !proxy.name.is_empty() {
                 by_name
                     .entry(std::mem::take(&mut proxy.name))
                     // 代理组只返回成员名称，无法区分来自不同订阅的同名节点。
-                    .and_modify(|entry| *entry = None)
-                    .or_insert(Some(proxy));
+                    .and_modify(|entry: &mut ProviderEntry| entry.proxy = None)
+                    .or_insert(ProviderEntry {
+                        provider: provider.clone(),
+                        test_url: test_url.clone(),
+                        proxy: Some(proxy),
+                    });
             }
         }
     }

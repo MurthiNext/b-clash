@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -7,7 +8,7 @@ use std::{
 };
 
 use eframe::egui;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
 use reqwest::{Method, StatusCode, header::AUTHORIZATION};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{sync::mpsc, time};
@@ -21,8 +22,9 @@ use tokio_tungstenite::{
 use crate::{
     config::Controller,
     model::{
-        Connections, CoreStatus, Dashboard, Feed, LOG_LIMIT, Log, RoutingMode, TOAST_LIMIT,
-        TRAFFIC_SAMPLES, Toast, ToastKind, Traffic,
+        Catalog, Connections, CoreStatus, Dashboard, Feed, GLOBAL_GROUP, LOG_LIMIT, Log, Proxy,
+        ProxyProviders, RoutingMode, TOAST_LIMIT, TRAFFIC_SAMPLES, TestProgress, Toast, ToastKind,
+        Traffic,
     },
     traffic::TrafficRecorder,
 };
@@ -31,6 +33,12 @@ pub enum Selection {
     Choose { group: String, member: String },
     Automatic { group: String },
 }
+
+pub struct TestRequest;
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+const TEST_CONCURRENCY: usize = 12;
+const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 
 pub struct Source {
     pub dashboard: Arc<Mutex<Dashboard>>,
@@ -84,6 +92,7 @@ impl Api {
         source: &Source,
         commands: &mut mpsc::Receiver<Selection>,
         modes: &mut mpsc::Receiver<RoutingMode>,
+        tests: &mut mpsc::Receiver<TestRequest>,
         recorder: &mut TrafficRecorder,
     ) {
         let started = time::Instant::now();
@@ -115,6 +124,7 @@ impl Api {
             self.poll(source, "providers/proxies", 4, |data| &mut data
                 .proxy_providers),
             self.proxies(source, commands),
+            self.latency_tests(source, tests),
             self.routing_mode(source, modes),
             self.stream(source, "traffic", TRAFFIC),
             self.logs(source),
@@ -237,6 +247,117 @@ impl Api {
         self.send(request).await.map(|_| ())
     }
 
+    async fn latency_tests(&self, source: &Source, requests: &mut mpsc::Receiver<TestRequest>) {
+        while requests.recv().await.is_some() {
+            self.test_all(source).await;
+        }
+    }
+
+    async fn test_all(&self, source: &Source) {
+        let catalog = match self.get::<Catalog>("proxies").await {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                source.update(|data| data.testing = None);
+                source.notify(ToastKind::Error, format!("无法开始测速：{error}"));
+                return;
+            }
+        };
+        let providers = match self.get::<ProxyProviders>("providers/proxies").await {
+            Ok(providers) => providers,
+            Err(error) => {
+                source.update(|data| data.testing = None);
+                source.notify(ToastKind::Error, format!("无法开始测速：{error}"));
+                return;
+            }
+        };
+        let targets = test_targets(&catalog, &providers);
+        if targets.is_empty() {
+            source.update(|data| data.testing = None);
+            source.notify(ToastKind::Info, "没有可测速的节点");
+            return;
+        }
+        let total = targets.len();
+        let current: HashSet<String> = targets.keys().cloned().collect();
+        source.update(|data| {
+            data.test_error = None;
+            data.testing = Some(TestProgress {
+                total,
+                ..TestProgress::default()
+            });
+        });
+
+        let mut available = 0;
+        let mut results = stream::iter(targets.into_iter().map(|(name, target)| async move {
+            let delay = self.delay(&name, &target).await.unwrap_or(0);
+            (name, delay)
+        }))
+        .buffer_unordered(TEST_CONCURRENCY);
+        while let Some((name, delay)) = results.next().await {
+            let ok = delay > 0;
+            available += usize::from(ok);
+            source.update(|data| {
+                data.tested.insert(name, delay);
+                if let Some(testing) = &mut data.testing {
+                    testing.done += 1;
+                    testing.available += usize::from(ok);
+                }
+            });
+        }
+
+        let proxies = self.get::<Catalog>("proxies").await;
+        let providers = self.get::<ProxyProviders>("providers/proxies").await;
+        source.update(|data| {
+            data.testing = None;
+            data.tested.retain(|name, _| current.contains(name));
+            data.proxies.update(proxies);
+            data.proxy_providers.update(providers);
+        });
+        source.notify(
+            ToastKind::Info,
+            format!("测速完成：{available} / {total} 个节点可用"),
+        );
+    }
+
+    async fn delay(&self, name: &str, target: &TestTarget) -> Result<u16, String> {
+        #[derive(Deserialize)]
+        struct Delay {
+            delay: u16,
+        }
+
+        let mut endpoint = self.controller.endpoint.clone();
+        {
+            let mut segments = endpoint
+                .path_segments_mut()
+                .expect("Controller URL is hierarchical");
+            if let Some(provider) = &target.provider {
+                segments.extend(["providers", "proxies", provider, name, "healthcheck"]);
+            } else {
+                segments.extend(["proxies", name, "delay"]);
+            }
+        }
+        endpoint
+            .query_pairs_mut()
+            .append_pair("timeout", &TEST_TIMEOUT.as_millis().to_string())
+            .append_pair("url", &target.url);
+        let response = self
+            .send(
+                self.request(Method::GET, endpoint)
+                    .timeout(TEST_TIMEOUT + Duration::from_secs(2)),
+            )
+            .await?;
+        response
+            .json::<Delay>()
+            .await
+            .map(|body| body.delay)
+            .map_err(|err| {
+                if err.is_decode() {
+                    "测速返回了无法识别的数据".to_owned()
+                } else {
+                    http_error(err)
+                }
+            })
+    }
+
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
         let url = self
             .controller
@@ -342,6 +463,98 @@ impl Api {
             }
         }
     }
+}
+
+struct TestTarget {
+    url: String,
+    provider: Option<String>,
+}
+
+fn test_targets(catalog: &Catalog, providers: &ProxyProviders) -> BTreeMap<String, TestTarget> {
+    let mut targets = BTreeMap::new();
+    let mut visited = HashSet::new();
+    let mut groups: Vec<_> = catalog
+        .proxies
+        .iter()
+        .filter(|(_, proxy)| proxy.all.is_some())
+        .collect();
+    groups.sort_by_key(|(name, _)| name.as_str() == GLOBAL_GROUP);
+    for (name, group) in groups {
+        if visited.insert(name.clone()) {
+            collect_group(
+                group,
+                group.test_url.trim(),
+                catalog,
+                providers,
+                &mut visited,
+                &mut targets,
+            );
+        }
+    }
+    targets
+}
+
+fn collect_group(
+    group: &Proxy,
+    inherited_url: &str,
+    catalog: &Catalog,
+    providers: &ProxyProviders,
+    visited: &mut HashSet<String>,
+    targets: &mut BTreeMap<String, TestTarget>,
+) {
+    let group_url = if group.test_url.trim().is_empty() {
+        inherited_url
+    } else {
+        group.test_url.trim()
+    };
+    for name in group.all.as_deref().unwrap_or_default() {
+        let local = catalog.proxies.get(name);
+        let proxy = local.or_else(|| providers.get(name));
+        if let Some(nested) = proxy.filter(|proxy| proxy.all.is_some()) {
+            if visited.insert(name.clone()) {
+                collect_group(nested, group_url, catalog, providers, visited, targets);
+            }
+            continue;
+        }
+        if proxy.is_some_and(|proxy| is_builtin(proxy) || is_group_kind(proxy)) {
+            continue;
+        }
+        let provider = if local.is_some() {
+            None
+        } else {
+            providers.provider(name).map(str::to_owned)
+        };
+        let url = proxy
+            .map(|proxy| proxy.test_url.trim())
+            .filter(|url| !url.is_empty())
+            .or_else(|| {
+                provider
+                    .as_deref()
+                    .and_then(|_| providers.test_url(name))
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+            })
+            .or_else(|| (!group_url.is_empty()).then_some(group_url))
+            .unwrap_or(DEFAULT_TEST_URL);
+        targets.entry(name.clone()).or_insert_with(|| TestTarget {
+            url: url.to_owned(),
+            provider,
+        });
+    }
+}
+
+fn is_builtin(proxy: &Proxy) -> bool {
+    matches!(
+        proxy.kind.as_str(),
+        "Direct" | "Reject" | "RejectDrop" | "Pass" | "PassRule" | "Dns" | "Compatible"
+    )
+}
+
+fn is_group_kind(proxy: &Proxy) -> bool {
+    matches!(
+        proxy.kind.as_str(),
+        "Selector" | "URLTest" | "Fallback" | "LoadBalance" | "Relay"
+    )
 }
 
 fn http_error(error: reqwest::Error) -> String {
