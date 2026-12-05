@@ -1,4 +1,4 @@
-Copyright (c) 2024 Fonticons, Inc. (https://fontawesome.com)
+Copyright (c) Font Awesome (https://fontawesome.com)
 with Reserved Font Name: "Font Awesome".
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.

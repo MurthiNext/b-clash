@@ -17,8 +17,7 @@ pub enum Icon {
     External = 0xf35d,
     Download = 0xf019,
     Minimize = 0xf068,
-    Maximize = 0xf2d0,
-    Restore = 0xf2d2,
+    Window = 0xf2d0,
     Close = 0xf00d,
     Home = 0xf015,
     Appearance = 0xf53f,
@@ -46,24 +45,69 @@ impl Icon {
     }
 }
 
-pub fn window_button(ui: &mut Ui, icon: Icon, title: &str, colors: Palette) -> Response {
+#[derive(Clone, Copy)]
+pub enum WindowControl {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+pub fn window_button(ui: &mut Ui, control: WindowControl, colors: Palette) -> Response {
+    let title = match control {
+        WindowControl::Minimize => "最小化",
+        WindowControl::Maximize => "最大化",
+        WindowControl::Restore => "还原",
+        WindowControl::Close => "关闭",
+    };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), title));
     let motion = hover(ui, &response);
-    ui.painter()
-        .rect_filled(rect, 7, colors.nav_active.gamma_multiply(motion));
-    let tint = if matches!(icon, Icon::Close) {
+    ui.painter().rect_filled(
+        rect,
+        7,
+        colors.overlay.gamma_multiply(16.0 / 255.0 * motion),
+    );
+    let tint = if matches!(control, WindowControl::Close) {
         colors.red
     } else {
         colors.text
     };
-    icon.paint(
-        ui,
-        rect.center(),
-        11.0,
-        colors.secondary.lerp_to_gamma(tint, motion),
-    );
+    let tint = colors.secondary.lerp_to_gamma(tint, motion);
+    let center = rect.center();
+    match control {
+        WindowControl::Minimize => Icon::Minimize.paint(ui, center, 11.0, tint),
+        WindowControl::Close => Icon::Close.paint(ui, center, 12.0, tint),
+        WindowControl::Maximize | WindowControl::Restore => {
+            paint_window_outline(ui, center, tint, matches!(control, WindowControl::Restore));
+        }
+    }
     response.on_hover_text(title)
+}
+
+fn paint_window_outline(ui: &Ui, center: Pos2, color: Color32, restore: bool) {
+    let painter = ui.painter();
+    let scale = ui.pixels_per_point();
+    let stroke = Stroke::new((1.2 * scale).round().max(1.0) / scale, color);
+    if restore {
+        let size = Vec2::splat(7.0);
+        let back = Rect::from_center_size(center + Vec2::new(1.5, -1.5), size);
+        let front = Rect::from_center_size(center + Vec2::new(-1.5, 1.5), size);
+        let clip = painter.clip_rect();
+        let split = front.top() - 0.75;
+        for visible in [
+            clip.with_max_y(split),
+            clip.with_min_y(split).with_min_x(front.right() + 0.75),
+        ] {
+            painter
+                .with_clip_rect(visible)
+                .rect_stroke(back, 1, stroke, StrokeKind::Inside);
+        }
+        painter.rect_stroke(front, 1, stroke, StrokeKind::Inside);
+    } else {
+        let outline = Rect::from_center_size(center, Vec2::splat(9.0));
+        painter.rect_stroke(outline, 1, stroke, StrokeKind::Inside);
+    }
 }
 
 pub fn list_item(

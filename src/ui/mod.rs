@@ -24,7 +24,7 @@ use options::Options;
 use pages::Pages;
 use proxy_icons::ProxyIcons;
 use theme::Palette;
-use widgets::{Icon, Transition};
+use widgets::{Icon, Transition, WindowControl};
 
 const TITLE_HEIGHT: f32 = 44.0;
 
@@ -552,18 +552,19 @@ fn title_bar(
                 .max_rect(rect.with_min_x(left + 20.0))
                 .layout(Layout::left_to_right(Align::Center)),
         );
+        start.spacing_mut().button_padding.x = 11.0;
         let mut label = egui::text::LayoutJob::default();
         label.append(
             &Icon::Home.glyph().to_string(),
             0.0,
-            egui::TextFormat::simple(Icon::font(11.0), palette.secondary),
+            egui::TextFormat::simple(Icon::font(10.0), palette.text),
         );
         label.append(
             "返回主页",
-            5.0,
+            6.0,
             egui::TextFormat::simple(egui::FontId::proportional(13.0), palette.text),
         );
-        let button = start.button(label);
+        let button = start.add(Button::new(label).corner_radius(7));
         button
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "返回主页"));
         left = button.rect.right();
@@ -577,19 +578,19 @@ fn title_bar(
                 .layout(Layout::right_to_left(Align::Center)),
         );
         end.spacing_mut().item_spacing.x = 4.0;
-        if widgets::window_button(&mut end, Icon::Close, "关闭", palette).clicked() {
+        if widgets::window_button(&mut end, WindowControl::Close, palette).clicked() {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
-        let (icon, title) = if maximized {
-            (Icon::Restore, "还原")
+        let maximize = if maximized {
+            WindowControl::Restore
         } else {
-            (Icon::Maximize, "最大化")
+            WindowControl::Maximize
         };
-        if widgets::window_button(&mut end, icon, title, palette).clicked() {
+        if widgets::window_button(&mut end, maximize, palette).clicked() {
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
         }
-        let minimize = widgets::window_button(&mut end, Icon::Minimize, "最小化", palette);
+        let minimize = widgets::window_button(&mut end, WindowControl::Minimize, palette);
         if minimize.clicked() {
             ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
         }

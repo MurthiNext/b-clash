@@ -53,7 +53,7 @@ impl Section {
         match self {
             Self::General => Icon::Options,
             Self::Appearance => Icon::Appearance,
-            Self::Window => Icon::Maximize,
+            Self::Window => Icon::Window,
             Self::Core => Icon::Core,
             Self::Files => Icon::Folder,
         }
