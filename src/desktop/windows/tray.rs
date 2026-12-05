@@ -17,7 +17,7 @@ use windows_sys::{
                 SW_HIDE, SW_RESTORE, SW_SHOW, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow,
                 ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
                 WINDOWPOS, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_GETICON, WM_LBUTTONUP,
-                WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WM_WINDOWPOSCHANGING,
+                WM_NCDESTROY, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_WINDOWPOSCHANGING,
             },
         },
     },
@@ -170,9 +170,13 @@ impl State {
         match tray_menu(self.icon.hWnd) {
             1 => self.show(),
             2 => {
+                let hwnd = self.icon.hWnd;
+                if unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } == 0 {
+                    return;
+                }
                 self.quitting.set(true);
-                unsafe { PostMessageW(self.icon.hWnd, WM_CLOSE, 0, 0) };
-                self.ctx.request_repaint();
+                // eframe 需要重绘才能处理关闭请求，但 Windows 不会为隐藏窗口安排常规重绘。
+                unsafe { PostMessageW(hwnd, WM_PAINT, 0, 0) };
             }
             _ => {}
         }
@@ -190,10 +194,12 @@ unsafe extern "system" fn subclass(
     let state = unsafe { &*(context as *const State) };
     match message {
         TRAY_MESSAGE => {
-            match lparam as u32 & 0xffff {
-                WM_LBUTTONUP | NIN_SELECT | KEY_SELECT => state.show(),
-                WM_CONTEXTMENU | WM_RBUTTONUP => state.menu(),
-                _ => {}
+            if !state.quitting.get() {
+                match lparam as u32 & 0xffff {
+                    WM_LBUTTONUP | NIN_SELECT | KEY_SELECT => state.show(),
+                    WM_CONTEXTMENU | WM_RBUTTONUP => state.menu(),
+                    _ => {}
+                }
             }
             return 0;
         }

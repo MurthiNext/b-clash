@@ -369,7 +369,9 @@ impl eframe::App for App {
         let palette = self.palette;
         let viewport = ctx.input(|input| input.viewport().clone());
         if self.tray.as_ref().is_some_and(desktop::Tray::is_hidden) {
-            if !viewport.close_requested() {
+            if viewport.close_requested() {
+                self.preferences.flush(self.owns_instance);
+            } else {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             }
             return;
