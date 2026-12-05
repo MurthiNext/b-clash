@@ -38,7 +38,9 @@ pub struct Dashboard {
     pub owns_instance: bool,
     pub endpoint: Option<String>,
     pub version: Feed<Version>,
+    pub proxy_groups: Vec<ConfiguredGroup>,
     pub proxies: Feed<Catalog>,
+    pub proxy_providers: Feed<ProxyProviders>,
     pub rules: Feed<Rules>,
     pub connections: Feed<Connections>,
     pub traffic: Feed<VecDeque<Traffic>>,
@@ -74,10 +76,63 @@ pub struct Catalog {
 }
 
 #[derive(Deserialize)]
+pub struct ConfiguredGroup {
+    pub name: String,
+    pub icon: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ProxyProviders {
+    #[serde(rename = "providers", deserialize_with = "index_provider_proxies")]
+    by_name: BTreeMap<String, Option<Proxy>>,
+}
+
+impl ProxyProviders {
+    pub fn get(&self, name: &str) -> Option<&Proxy> {
+        self.by_name.get(name)?.as_ref()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyProvider {
+    vehicle_type: String,
+    proxies: Option<Vec<Proxy>>,
+}
+
+fn index_provider_proxies<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Option<Proxy>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let providers = BTreeMap::<String, ProxyProvider>::deserialize(deserializer)?;
+    let mut by_name = BTreeMap::new();
+    for provider in providers
+        .into_values()
+        .filter(|p| p.vehicle_type != "Compatible")
+    {
+        for mut proxy in provider.proxies.unwrap_or_default() {
+            if !proxy.name.is_empty() {
+                by_name
+                    .entry(std::mem::take(&mut proxy.name))
+                    // 代理组只返回成员名称，无法区分来自不同订阅的同名节点。
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(proxy));
+            }
+        }
+    }
+    Ok(by_name)
+}
+
+#[derive(Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Proxy {
+    name: String,
     #[serde(rename = "type")]
     pub kind: String,
+    pub icon: Option<String>,
+    pub udp: Option<bool>,
     pub all: Option<Vec<String>>,
     pub now: String,
     pub fixed: String,
@@ -91,7 +146,10 @@ pub struct Proxy {
 impl Default for Proxy {
     fn default() -> Self {
         Self {
+            name: String::new(),
             kind: String::new(),
+            icon: None,
+            udp: None,
             all: None,
             now: String::new(),
             fixed: String::new(),

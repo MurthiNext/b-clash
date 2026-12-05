@@ -1,5 +1,7 @@
 mod options;
 mod pages;
+mod proxies;
+mod proxy_icons;
 mod theme;
 mod widgets;
 
@@ -18,6 +20,7 @@ use crate::{
 
 use options::Options;
 use pages::Pages;
+use proxy_icons::ProxyIcons;
 use theme::Palette;
 use widgets::{Icon, Transition};
 
@@ -64,6 +67,7 @@ pub struct App {
     return_page: Page,
     transition: Transition,
     pages: Pages,
+    proxy_icons: ProxyIcons,
     options: Options,
     preferences: Preferences,
     palette: Palette,
@@ -94,13 +98,24 @@ impl App {
             ),
             TextureOptions::LINEAR,
         );
+        let managed = Managed::new(cc.egui_ctx.clone(), paths)?;
+        let proxy_icons = ProxyIcons::new(
+            managed
+                .paths
+                .config
+                .parent()
+                .unwrap_or(&managed.paths.config_dir)
+                .to_owned(),
+            managed.runtime_handle().clone(),
+        );
         Ok(Self {
-            managed: Managed::new(cc.egui_ctx.clone(), paths)?,
+            managed,
             logo,
             page: Page::default(),
             return_page: Page::default(),
             transition: Transition::default(),
             pages: Pages::default(),
+            proxy_icons,
             options: Options::default(),
             preferences,
             palette,
@@ -247,16 +262,23 @@ impl App {
                             );
                             return;
                         }
-                        ui.heading(page.title());
-                        ui.add_space(4.0);
-                        if !matches!(data.core, CoreStatus::Running) {
+                        let running = matches!(data.core, CoreStatus::Running);
+                        if page != Page::Proxies || !running {
+                            ui.heading(page.title());
+                            ui.add_space(4.0);
+                        }
+                        if !running {
                             open_core = options::welcome(ui, palette, data);
                             return;
                         }
                         match page {
-                            Page::Proxies => {
-                                self.pages.proxies(ui, palette, data, &self.managed.select)
-                            }
+                            Page::Proxies => self.pages.proxies.show(
+                                ui,
+                                palette,
+                                data,
+                                &self.managed.select,
+                                &mut self.proxy_icons,
+                            ),
                             Page::Rules => self.pages.rules(ui, palette, &data.rules),
                             Page::Logs => self.pages.logs(ui, palette, data),
                             Page::Traffic => self.pages.traffic(ui, palette, data),
@@ -305,6 +327,7 @@ impl eframe::App for App {
             if self.revision != data.revision {
                 self.revision = data.revision;
                 self.pages.reset_session();
+                self.proxy_icons.clear();
             }
             self.sidebar(ctx, palette, &data, custom_frame, maximized);
             egui::CentralPanel::default()

@@ -24,6 +24,7 @@ pub enum Icon {
     Appearance = 0xf53f,
     Theme = 0xf1fc,
     Core = 0xf2db,
+    Check = 0xf00c,
 }
 
 impl Icon {

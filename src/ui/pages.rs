@@ -4,22 +4,18 @@ use eframe::egui::{
     self, Align, Button, Color32, Label, Layout, Pos2, RichText, Sense, Stroke, Ui, Vec2,
 };
 use egui_extras::{Column, TableBuilder, TableRow};
-use tokio::sync::mpsc;
 
-use crate::{
-    client::Selection,
-    model::{Connection, Dashboard, Feed, LOG_LIMIT, Proxy, Rules, TRAFFIC_SAMPLES, Traffic},
-};
+use crate::model::{Connection, Dashboard, Feed, LOG_LIMIT, Rules, TRAFFIC_SAMPLES, Traffic};
 
 use super::{
+    proxies::Proxies,
     theme::{self, Palette},
     widgets,
 };
 
 #[derive(Default)]
 pub struct Pages {
-    group: String,
-    member_search: String,
+    pub(super) proxies: Proxies,
     rule_search: String,
     log_search: String,
     log_level: LogLevel,
@@ -29,197 +25,8 @@ pub struct Pages {
 
 impl Pages {
     pub fn reset_session(&mut self) {
-        self.group.clear();
-        self.member_search.clear();
+        self.proxies = Proxies::default();
         self.detail = None;
-    }
-
-    pub fn proxies(
-        &mut self,
-        ui: &mut Ui,
-        colors: Palette,
-        data: &mut Dashboard,
-        sender: &mpsc::Sender<Selection>,
-    ) {
-        feed_error(ui, colors, &data.proxies);
-        if let Some(Err(error)) = &data.switch_result {
-            notice(ui, colors, &format!("切换代理失败：{error}"));
-        }
-        let Some(catalog) = &data.proxies.value else {
-            waiting(ui, colors, "正在读取策略组…", data.proxies.error.is_some());
-            return;
-        };
-        let mut groups: Vec<_> = catalog
-            .proxies
-            .iter()
-            .filter(|(_, proxy)| proxy.all.is_some() && !proxy.hidden)
-            .collect();
-        groups.sort_by_key(|(name, proxy)| (name.as_str() == "GLOBAL", !proxy.selectable(), *name));
-        if groups.is_empty() {
-            empty(ui, colors, "没有可显示的策略组");
-            return;
-        }
-        if !groups.iter().any(|(name, _)| **name == self.group) {
-            self.group.clone_from(groups[0].0);
-        }
-        let height = ui.available_height();
-        let group_width = (ui.available_width() * 0.32).clamp(104.0, 176.0);
-        ui.horizontal_top(|ui| {
-            palette_column(ui, colors, group_width, height, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.horizontal(|ui| {
-                    widgets::caption(ui, "策略组", colors);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(theme::digits(groups.len().to_string(), 12.0, colors.muted));
-                    });
-                });
-                ui.separator();
-                egui::ScrollArea::vertical().id_salt("groups").show_rows(
-                    ui,
-                    30.0,
-                    groups.len(),
-                    |ui, rows| {
-                        for (name, group) in &groups[rows] {
-                            let active = **name == self.group;
-                            let caption = if group.now.is_empty() {
-                                &group.kind
-                            } else {
-                                &group.now
-                            };
-                            if widgets::list_item(ui, None, name, active, colors)
-                                .on_hover_text(caption)
-                                .clicked()
-                            {
-                                self.group.clone_from(name);
-                                self.member_search.clear();
-                                data.switch_result = None;
-                            }
-                        }
-                    },
-                );
-            });
-            let group = &catalog.proxies[&self.group];
-            let members = group.all.as_deref().unwrap_or_default();
-            let width = ui.available_width();
-            palette_column(ui, colors, width, height, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(Label::new(RichText::new(&self.group).size(15.0)).truncate())
-                        .on_hover_text(&self.group);
-                    pill(ui, colors, &group.kind, colors.muted);
-                });
-                ui.horizontal(|ui| {
-                    let current = if group.now.is_empty() {
-                        "由 mihomo 决定出站".to_owned()
-                    } else {
-                        format!("当前出站：{}", group.now)
-                    };
-                    clipped(ui, &current, colors.muted);
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let reserved = if group.automatic() && !group.fixed.is_empty() {
-                        86.0
-                    } else {
-                        0.0
-                    };
-                    let search_width = (ui.available_width() - reserved).clamp(112.0, 205.0);
-                    widgets::search(
-                        ui,
-                        colors,
-                        &mut self.member_search,
-                        "搜索组内节点…",
-                        search_width,
-                    );
-                    if group.automatic()
-                        && !group.fixed.is_empty()
-                        && ui
-                            .add_enabled(
-                                !data.switching && data.proxies.error.is_none(),
-                                Button::new("恢复自动"),
-                            )
-                            .clicked()
-                    {
-                        send(
-                            sender,
-                            &mut data.switching,
-                            &mut data.switch_result,
-                            Selection::Automatic {
-                                group: self.group.clone(),
-                            },
-                        );
-                    }
-                    if data.switching {
-                        ui.spinner();
-                    }
-                });
-                ui.separator();
-                let query = self.member_search.trim().to_lowercase();
-                let shown: Vec<_> = members
-                    .iter()
-                    .filter(|name| matches(&query, &[name]))
-                    .collect();
-                if shown.is_empty() {
-                    empty(ui, colors, "没有匹配的节点");
-                    return;
-                }
-                let can_switch =
-                    group.selectable() && !data.switching && data.proxies.error.is_none();
-                let group_name = &self.group;
-                let pinned = &group.fixed;
-                let current = &group.now;
-                let mut selection = None;
-                ui.push_id(group_name, |ui| {
-                    table(
-                        ui,
-                        "members",
-                        &[72.0, 80.0],
-                        &["节点", "延迟", "状态"],
-                        colors,
-                        can_switch,
-                    )
-                    .body(|body| {
-                        body.rows(30.0, shown.len(), |mut row| {
-                            row.set_overline(true);
-                            let name = shown[row.index()];
-                            let active = name == current;
-                            row.set_selected(active);
-                            let node = catalog.proxies.get(name);
-                            cell(&mut row, name, colors.text);
-                            let (delay, tint) = delay(node, group, colors);
-                            cell(&mut row, &delay, tint);
-                            let status = if name == pinned {
-                                "已固定"
-                            } else if active {
-                                "使用中"
-                            } else {
-                                ""
-                            };
-                            cell(&mut row, status, colors.accent_text);
-                            if can_switch
-                                && row
-                                    .response()
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                && (!active || (group.automatic() && name != pinned))
-                            {
-                                selection = Some(Selection::Choose {
-                                    group: group_name.clone(),
-                                    member: name.clone(),
-                                });
-                            }
-                        })
-                    });
-                });
-                if let Some(selection) = selection {
-                    send(
-                        sender,
-                        &mut data.switching,
-                        &mut data.switch_result,
-                        selection,
-                    );
-                }
-            });
-        });
     }
 
     pub fn rules(&mut self, ui: &mut Ui, colors: Palette, feed: &Feed<Rules>) {
@@ -559,28 +366,6 @@ fn clipped(ui: &mut Ui, text: &str, color: Color32) {
     .on_hover_text(display);
 }
 
-fn send(
-    sender: &mpsc::Sender<Selection>,
-    pending: &mut bool,
-    result: &mut Option<Result<(), String>>,
-    selection: Selection,
-) {
-    if sender.try_send(selection).is_ok() {
-        *pending = true;
-        *result = None;
-    } else {
-        *result = Some(Err("无法提交请求，请重新连接".into()));
-    }
-}
-
-fn delay(node: Option<&Proxy>, group: &Proxy, colors: Palette) -> (String, Color32) {
-    match node.map(|node| node.health(&group.test_url)) {
-        Some((true, Some(delay))) => (format!("{delay} ms"), colors.green),
-        Some((false, _)) => ("不可用".into(), colors.red),
-        _ => ("—".into(), colors.muted),
-    }
-}
-
 fn matches(query: &str, values: &[&str]) -> bool {
     query.is_empty()
         || values
@@ -596,17 +381,7 @@ fn counter(ui: &mut Ui, colors: Palette, shown: usize, total: usize) {
     ));
 }
 
-fn pill(ui: &mut Ui, colors: Palette, text: &str, tint: Color32) {
-    egui::Frame::new()
-        .fill(colors.raised)
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(6, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).color(tint));
-        });
-}
-
-fn feed_error<T>(ui: &mut Ui, colors: Palette, feed: &Feed<T>) {
+pub(super) fn feed_error<T>(ui: &mut Ui, colors: Palette, feed: &Feed<T>) {
     if let Some(error) = &feed.error {
         if feed.value.is_some() {
             notice(ui, colors, &format!("{error} · 显示上次收到的数据"));
@@ -616,19 +391,19 @@ fn feed_error<T>(ui: &mut Ui, colors: Palette, feed: &Feed<T>) {
     }
 }
 
-fn notice(ui: &mut Ui, colors: Palette, text: &str) {
+pub(super) fn notice(ui: &mut Ui, colors: Palette, text: &str) {
     palette_column(ui, colors, ui.available_width(), 30.0, |ui| {
         ui.label(RichText::new(text).size(12.0).color(colors.orange));
     });
 }
 
-fn waiting(ui: &mut Ui, colors: Palette, text: &str, failed: bool) {
+pub(super) fn waiting(ui: &mut Ui, colors: Palette, text: &str, failed: bool) {
     if !failed {
         empty(ui, colors, text);
     }
 }
 
-fn empty(ui: &mut Ui, colors: Palette, text: &str) {
+pub(super) fn empty(ui: &mut Ui, colors: Palette, text: &str) {
     palette_column(ui, colors, ui.available_width(), 78.0, |ui| {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new(text).size(13.0).color(colors.muted));

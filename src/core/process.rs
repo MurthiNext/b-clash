@@ -6,6 +6,8 @@ use std::{
 
 use tokio::process::{Child, Command};
 
+use crate::config::LocalController;
+
 pub struct Process {
     child: Child,
     #[cfg(windows)]
@@ -13,7 +15,12 @@ pub struct Process {
 }
 
 impl Process {
-    pub async fn spawn(binary: &Path, work: &Path, config: &Path) -> io::Result<Self> {
+    pub async fn spawn(
+        binary: &Path,
+        work: &Path,
+        config: &Path,
+        local: Option<&LocalController>,
+    ) -> io::Result<Self> {
         let mut command = Command::new(binary);
         command
             .arg("-d")
@@ -35,6 +42,10 @@ impl Process {
             {
                 command.env_remove(key);
             }
+        }
+        if let Some(local) = local {
+            command.env("CLASH_OVERRIDE_EXTERNAL_CONTROLLER", &local.address);
+            command.env("CLASH_OVERRIDE_SECRET", &local.secret);
         }
         #[cfg(windows)]
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);

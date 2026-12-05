@@ -4,17 +4,20 @@ mod process;
 use std::{
     fs::{self, File},
     io::{self, Write},
-    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
 use eframe::egui;
-use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
+use tokio::{
+    runtime::{Handle, Runtime},
+    sync::mpsc,
+    task::JoinHandle,
+};
 
 use crate::{
     client::{Api, Selection, Source},
-    config::Controller,
+    config::{Config, LocalController},
     model::{CoreStatus, Dashboard},
 };
 
@@ -122,6 +125,10 @@ impl Managed {
             .as_ref()
             .is_some_and(|channel| channel.try_send(action).is_ok())
     }
+
+    pub fn runtime_handle(&self) -> &Handle {
+        self.runtime.handle()
+    }
 }
 
 impl Drop for Managed {
@@ -215,13 +222,19 @@ async fn start(
         init_config(&paths.config)
             .map_err(|err| format!("无法初始化 config.yaml（{}）", err.kind()))?;
     }
-    let controller = Controller::read(&paths.config)?;
+    let mut config = Config::read(&paths.config)?;
+    let proxy_groups = config.proxy_groups.take().unwrap_or_default();
     let binary = paths.binary();
     install::kernel(&binary, source).await?;
+    let mut controller = config.controller()?;
     controller.check_listeners()?;
+    let local = controller.local.take();
     let api = Api::new(controller)?;
-    source.update(|data| data.core = CoreStatus::Starting);
-    let process = Process::spawn(&binary, &paths.work, &paths.config)
+    source.update(|data| {
+        data.core = CoreStatus::Starting;
+        data.proxy_groups = proxy_groups;
+    });
+    let process = Process::spawn(&binary, &paths.work, &paths.config, local.as_ref())
         .await
         .map_err(|err| format!("无法启动 mihomo（{}）", err.kind()))?;
     Ok((process, api))
@@ -242,18 +255,10 @@ fn init_config(path: &Path) -> io::Result<()> {
     if path.try_exists()? {
         return Ok(());
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let addr = listener.local_addr()?.to_string();
-    let mut secret = [0u8; 32];
-    getrandom::fill(&mut secret)
-        .map_err(|_| io::Error::other("Cannot generate controller secret"))?;
-    let secret = secret
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let local = LocalController::new(None)?;
     let contents = include_str!("../../assets/config.yaml")
-        .replace("{{controller}}", &addr)
-        .replace("{{secret}}", &secret);
+        .replace("{{controller}}", &local.address)
+        .replace("{{secret}}", &local.secret);
     let mut config =
         tempfile::NamedTempFile::new_in(path.parent().expect("Config has a parent directory"))?;
     config.write_all(contents.as_bytes())?;

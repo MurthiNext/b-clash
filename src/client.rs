@@ -77,6 +77,8 @@ impl Api {
             self.poll(source, "version", 5, |data| &mut data.version),
             self.poll(source, "rules", 15, |data| &mut data.rules),
             self.poll(source, "connections", 1, |data| &mut data.connections),
+            self.poll(source, "providers/proxies", 4, |data| &mut data
+                .proxy_providers),
             self.proxies(source, commands),
             self.stream(source, "traffic", TRAFFIC),
             self.logs(source),
