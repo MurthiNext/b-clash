@@ -32,18 +32,26 @@ enum Page {
     Proxies,
     Rules,
     Logs,
+    Connections,
     Traffic,
     Options,
 }
 
 impl Page {
-    const NAVIGATION: [Self; 4] = [Self::Proxies, Self::Rules, Self::Logs, Self::Traffic];
+    const NAVIGATION: [Self; 5] = [
+        Self::Proxies,
+        Self::Rules,
+        Self::Logs,
+        Self::Connections,
+        Self::Traffic,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             Self::Proxies => "代理",
             Self::Rules => "规则",
             Self::Logs => "日志",
+            Self::Connections => "连接",
             Self::Traffic => "流量",
             Self::Options => "选项",
         }
@@ -54,6 +62,7 @@ impl Page {
             Self::Proxies => Icon::Proxy,
             Self::Rules => Icon::Rules,
             Self::Logs => Icon::Logs,
+            Self::Connections => Icon::External,
             Self::Traffic => Icon::Traffic,
             Self::Options => Icon::Options,
         }
@@ -267,6 +276,10 @@ impl App {
                             ui.heading(page.title());
                             ui.add_space(4.0);
                         }
+                        if page == Page::Traffic {
+                            self.pages.traffic(ui, palette, data);
+                            return;
+                        }
                         if !running {
                             open_core = options::welcome(ui, palette, data);
                             return;
@@ -281,8 +294,8 @@ impl App {
                             ),
                             Page::Rules => self.pages.rules(ui, palette, &data.rules),
                             Page::Logs => self.pages.logs(ui, palette, data),
-                            Page::Traffic => self.pages.traffic(ui, palette, data),
-                            Page::Options => unreachable!(),
+                            Page::Connections => self.pages.connections(ui, palette, data),
+                            Page::Traffic | Page::Options => unreachable!(),
                         }
                     });
                 });

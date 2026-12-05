@@ -19,6 +19,7 @@ use crate::{
     client::{Api, Selection, Source},
     config::{Config, LocalController},
     model::{CoreStatus, Dashboard},
+    traffic::TrafficRecorder,
 };
 
 use process::Process;
@@ -148,9 +149,10 @@ async fn supervise(
 ) {
     let mut next = Some(Action::Start);
     let mut lock = None;
+    let mut traffic = TrafficRecorder::new(paths.config_dir.join("traffic.json"));
     while let Some(action) = next {
         if actions.is_closed() {
-            return;
+            break;
         }
         if matches!(action, Action::Stop) {
             reset(&source, CoreStatus::Stopped);
@@ -164,7 +166,7 @@ async fn supervise(
                 next = command;
                 continue;
             }
-            result = start(&paths, &source, &mut lock) => result,
+            result = start(&paths, &source, &mut lock, &mut traffic) => result,
         };
         let (mut process, api) = match started {
             Ok(instance) => instance,
@@ -183,14 +185,16 @@ async fn supervise(
                     Err(error) => format!("无法获取 mihomo 进程状态（{}）", error.kind()),
                 };
                 drop(process);
+                traffic.finish_session(&source);
                 reset(&source, CoreStatus::Failed(error));
                 next = actions.recv().await;
                 continue;
             }
             command = actions.recv() => command,
-            () = api.observe(&source, &mut selections) => None,
+            () = api.observe(&source, &mut selections, &mut traffic) => None,
         };
         reset(&source, CoreStatus::Stopping);
+        traffic.finish_session(&source);
         match process.stop().await {
             Ok(()) => next = command,
             Err(error) => {
@@ -207,15 +211,19 @@ async fn supervise(
             }
         }
     }
+    traffic.finish_session(&source);
 }
 
 async fn start(
     paths: &Paths,
     source: &Source,
     lock: &mut Option<File>,
+    traffic: &mut TrafficRecorder,
 ) -> Result<(Process, Api), String> {
     if lock.is_none() {
-        *lock = Some(paths.lock()?);
+        let acquired = paths.lock();
+        traffic.load(source, acquired.is_ok());
+        *lock = Some(acquired?);
         source.update(|data| data.owns_instance = true);
     }
     if paths.bootstrap {
@@ -254,6 +262,7 @@ fn reset(source: &Source, core: CoreStatus) {
         *data = Dashboard {
             revision: data.revision.wrapping_add(1),
             owns_instance: data.owns_instance,
+            traffic_history: std::mem::take(&mut data.traffic_history),
             core,
             ..Dashboard::default()
         };

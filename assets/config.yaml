@@ -1,6 +1,7 @@
 external-controller: "{{controller}}"
 secret: "{{secret}}"
 mode: rule
+find-process-mode: always
 profile:
   store-selected: true
   store-fake-ip: true

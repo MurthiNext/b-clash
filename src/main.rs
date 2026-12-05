@@ -5,6 +5,7 @@ mod config;
 mod core;
 mod model;
 mod settings;
+mod traffic;
 mod ui;
 
 use std::{error::Error, path::PathBuf};

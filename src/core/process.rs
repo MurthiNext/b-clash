@@ -173,7 +173,7 @@ mod windows {
             }
             // 旧版 Windows 没有 AllocConsoleWithOptions。
             let Some(allocate) =
-                    (unsafe { GetProcAddress(kernel, c"AllocConsoleWithOptions".as_ptr().cast()) })
+                (unsafe { GetProcAddress(kernel, c"AllocConsoleWithOptions".as_ptr().cast()) })
             else {
                 return false;
             };

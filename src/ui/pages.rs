@@ -1,11 +1,14 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use eframe::egui::{
     self, Align, Button, Color32, Label, Layout, Pos2, RichText, Sense, Stroke, Ui, Vec2,
 };
 use egui_extras::{Column, TableBuilder, TableRow};
 
-use crate::model::{Connection, Dashboard, Feed, LOG_LIMIT, Rules, TRAFFIC_SAMPLES, Traffic};
+use crate::{
+    model::{Connection, Dashboard, Feed, LOG_LIMIT, Rules, TRAFFIC_SAMPLES, Traffic},
+    traffic::{TrafficTotals, Usage},
+};
 
 use super::{
     proxies::Proxies,
@@ -20,6 +23,8 @@ pub struct Pages {
     log_search: String,
     log_level: LogLevel,
     connection_search: String,
+    traffic_group: TrafficGroup,
+    traffic_search: String,
     detail: Option<Connection>,
 }
 
@@ -158,7 +163,7 @@ impl Pages {
         });
     }
 
-    pub fn traffic(&mut self, ui: &mut Ui, colors: Palette, data: &Dashboard) {
+    pub fn connections(&mut self, ui: &mut Ui, colors: Palette, data: &Dashboard) {
         feed_error(ui, colors, &data.traffic);
         let snapshot = data.connections.value.as_ref();
         let last = data
@@ -293,6 +298,111 @@ impl Pages {
             if !connection_detail(ui.ctx(), colors, detail, status) {
                 self.detail = None;
             }
+        }
+    }
+
+    pub fn traffic(&mut self, ui: &mut Ui, colors: Palette, data: &Dashboard) {
+        let history = &data.traffic_history;
+        if let Some(error) = &history.error {
+            notice(ui, colors, error);
+        }
+        let Some(totals) = &history.value else {
+            waiting(ui, colors, "正在读取流量历史…", history.error.is_some());
+            return;
+        };
+
+        ui.horizontal_wrapped(|ui| {
+            for group in TrafficGroup::ALL {
+                let tab = ui.selectable_value(&mut self.traffic_group, group, group.label());
+                if group == TrafficGroup::Processes {
+                    tab.on_hover_text(
+                        "进程名称由 Mihomo 提供；find-process-mode: always 可启用完整进程匹配",
+                    );
+                }
+            }
+            widgets::search(ui, colors, &mut self.traffic_search, "搜索名称…", 176.0);
+        });
+        widgets::caption(
+            ui,
+            "按已采样连接累计 · 采样间未观察到的流量不计入历史",
+            colors,
+        );
+
+        let (entries, unknown) = self.traffic_group.entries(totals);
+        let query = self.traffic_search.trim().to_lowercase();
+        let mut shown: Vec<_> = entries
+            .iter()
+            .map(|(key, entry)| (if key.is_empty() { unknown } else { key }, entry))
+            .filter(|(name, _)| matches(&query, &[*name]))
+            .collect();
+        shown.sort_unstable_by(|(a_name, a), (b_name, b)| {
+            b.total().cmp(&a.total()).then_with(|| a_name.cmp(b_name))
+        });
+        if shown.is_empty() {
+            empty(
+                ui,
+                colors,
+                if entries.is_empty() {
+                    "还没有流量记录"
+                } else {
+                    "没有匹配的流量记录"
+                },
+            );
+            return;
+        }
+
+        ui.push_id(self.traffic_group, |ui| {
+            colors.card(10).show(ui, |ui| {
+                let size = (ui.available_width() * 0.16).min(104.0);
+                let count = (ui.available_width() * 0.12).min(74.0);
+                table(
+                    ui,
+                    "traffic-history",
+                    &[size, size, count, size],
+                    &["名称", "上传", "下载", "连接", "总流量"],
+                    colors,
+                    false,
+                )
+                .body(|body| {
+                    body.rows(28.0, shown.len(), |mut row| {
+                        row.set_overline(true);
+                        let (name, usage) = shown[row.index()];
+                        cell(&mut row, name, colors.text);
+                        cell(&mut row, &bytes(usage.upload), colors.green);
+                        cell(&mut row, &bytes(usage.download), colors.accent_text);
+                        cell(&mut row, &usage.connections.to_string(), colors.muted);
+                        cell(&mut row, &bytes(usage.total()), colors.text);
+                    });
+                });
+            });
+        });
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+enum TrafficGroup {
+    #[default]
+    Processes,
+    Hosts,
+    Outbounds,
+}
+
+impl TrafficGroup {
+    const ALL: [Self; 3] = [Self::Processes, Self::Hosts, Self::Outbounds];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Processes => "进程",
+            Self::Hosts => "主机",
+            Self::Outbounds => "出口",
+        }
+    }
+
+    fn entries(self, totals: &TrafficTotals) -> (&BTreeMap<String, Usage>, &'static str) {
+        match self {
+            Self::Processes => (&totals.processes, "未知进程"),
+            Self::Hosts => (&totals.hosts, "未知主机"),
+            Self::Outbounds => (&totals.outbounds, "未知出口"),
         }
     }
 }

@@ -17,7 +17,8 @@ use tokio_tungstenite::{
 
 use crate::{
     config::Controller,
-    model::{CoreStatus, Dashboard, Feed, LOG_LIMIT, Log, TRAFFIC_SAMPLES, Traffic},
+    model::{Connections, CoreStatus, Dashboard, Feed, LOG_LIMIT, Log, TRAFFIC_SAMPLES, Traffic},
+    traffic::TrafficRecorder,
 };
 
 pub enum Selection {
@@ -54,7 +55,12 @@ impl Api {
         Ok(Self { controller, http })
     }
 
-    pub async fn observe(&self, source: &Source, commands: &mut mpsc::Receiver<Selection>) {
+    pub async fn observe(
+        &self,
+        source: &Source,
+        commands: &mut mpsc::Receiver<Selection>,
+        recorder: &mut TrafficRecorder,
+    ) {
         let started = time::Instant::now();
         source.update(|data| data.endpoint = Some(self.controller.endpoint.to_string()));
         loop {
@@ -76,13 +82,32 @@ impl Api {
         tokio::join!(
             self.poll(source, "version", 5, |data| &mut data.version),
             self.poll(source, "rules", 15, |data| &mut data.rules),
-            self.poll(source, "connections", 1, |data| &mut data.connections),
+            self.connections(source, recorder),
             self.poll(source, "providers/proxies", 4, |data| &mut data
                 .proxy_providers),
             self.proxies(source, commands),
             self.stream(source, "traffic", TRAFFIC),
             self.logs(source),
         );
+    }
+
+    async fn connections(&self, source: &Source, recorder: &mut TrafficRecorder) {
+        loop {
+            let result = self.get::<Connections>("connections").await;
+            source.update(|data| {
+                if let Ok(snapshot) = &result {
+                    recorder.record(
+                        snapshot,
+                        data.traffic_history
+                            .value
+                            .get_or_insert_with(Default::default),
+                    );
+                }
+                data.connections.update(result);
+            });
+            recorder.save_if_due(source);
+            time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     async fn poll<T: DeserializeOwned>(

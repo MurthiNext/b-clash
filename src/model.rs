@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::Deserialize;
 
+use crate::traffic::TrafficTotals;
+
 pub const TRAFFIC_SAMPLES: usize = 60;
 pub const LOG_LIMIT: usize = 500;
 
@@ -44,6 +46,7 @@ pub struct Dashboard {
     pub rules: Feed<Rules>,
     pub connections: Feed<Connections>,
     pub traffic: Feed<VecDeque<Traffic>>,
+    pub traffic_history: Feed<TrafficTotals>,
     pub logs: Feed<VecDeque<Log>>,
     pub logs_disabled: bool,
     pub switching: bool,
@@ -300,11 +303,25 @@ pub struct Metadata {
 
 impl Metadata {
     pub fn destination(&self) -> String {
-        let host = [&self.host, &self.sniff_host, &self.destination_ip]
+        address(self.target_host(), &self.destination_port)
+    }
+
+    pub fn target_host(&self) -> &str {
+        [&self.host, &self.sniff_host, &self.destination_ip]
             .into_iter()
             .find(|host| !host.is_empty())
-            .map_or("", String::as_str);
-        address(host, &self.destination_port)
+            .map_or("", String::as_str)
+    }
+
+    pub fn process_name(&self) -> &str {
+        if self.process.is_empty() {
+            self.process_path
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+        } else {
+            &self.process
+        }
     }
 
     pub fn source(&self) -> String {
