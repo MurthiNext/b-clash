@@ -47,9 +47,75 @@ pub struct Config {
     external_controller_tls: Option<String>,
     secret: Option<String>,
     log_level: Option<String>,
+    #[serde(deserialize_with = "loose_bool")]
+    pub geodata_mode: bool,
+    pub geox_url: GeoUrls,
     pub proxy_groups: Option<Vec<ConfiguredGroup>>,
     #[cfg(windows)]
     profile: Option<Value>,
+}
+
+const META_RULES: &str = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest";
+
+#[derive(Clone)]
+pub struct GeoUrls {
+    pub geo_ip: String,
+    pub mmdb: String,
+    pub asn: String,
+    pub geo_site: String,
+}
+
+impl Default for GeoUrls {
+    fn default() -> Self {
+        Self {
+            geo_ip: format!("{META_RULES}/geoip.dat"),
+            mmdb: format!("{META_RULES}/geoip.metadb"),
+            asn: format!("{META_RULES}/GeoLite2-ASN.mmdb"),
+            geo_site: format!("{META_RULES}/geosite.dat"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for GeoUrls {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        let default = Self::default();
+        let url = |name: &str| {
+            value
+                .get(name)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(str::to_owned)
+        };
+        Ok(Self {
+            geo_ip: url("geoip").unwrap_or(default.geo_ip),
+            mmdb: url("mmdb").unwrap_or(default.mmdb),
+            asn: url("asn").unwrap_or(default.asn),
+            geo_site: url("geosite").unwrap_or(default.geo_site),
+        })
+    }
+}
+
+fn loose_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_bool()
+        .or_else(|| {
+            let text = value.as_str()?.trim().to_ascii_lowercase();
+            match text.as_str() {
+                "true" | "yes" | "on" | "y" | "1" => Some(true),
+                "false" | "no" | "off" | "n" | "0" => Some(false),
+                _ => None,
+            }
+        })
+        .unwrap_or(false))
 }
 
 impl Config {

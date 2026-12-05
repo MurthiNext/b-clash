@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -6,6 +9,34 @@ use crate::traffic::TrafficTotals;
 
 pub const TRAFFIC_SAMPLES: usize = 60;
 pub const LOG_LIMIT: usize = 500;
+pub const TOAST_LIMIT: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Error,
+}
+
+impl ToastKind {
+    pub fn hold(self) -> Duration {
+        match self {
+            Self::Info => Duration::from_millis(2500),
+            Self::Success => Duration::from_millis(3000),
+            Self::Error => Duration::from_millis(5000),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Toast {
+    pub id: u64,
+    pub kind: ToastKind,
+    pub text: String,
+    pub created: Instant,
+    pub duration: Duration,
+    pub shown_y: Option<f32>,
+}
 
 pub struct Feed<T> {
     pub value: Option<T>,
@@ -56,6 +87,7 @@ pub struct Dashboard {
     pub log_filter: Option<LogLevel>,
     pub switching: bool,
     pub switch_result: Option<Result<(), String>>,
+    pub toasts: VecDeque<Toast>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +118,13 @@ pub enum CoreStatus {
     #[default]
     Preparing,
     Downloading {
+        received: u64,
+        total: u64,
+    },
+    Extras {
+        label: String,
+        index: usize,
+        count: usize,
         received: u64,
         total: u64,
     },

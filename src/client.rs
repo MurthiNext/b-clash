@@ -1,5 +1,8 @@
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -18,8 +21,8 @@ use tokio_tungstenite::{
 use crate::{
     config::Controller,
     model::{
-        Connections, CoreStatus, Dashboard, Feed, LOG_LIMIT, Log, RoutingMode, TRAFFIC_SAMPLES,
-        Traffic,
+        Connections, CoreStatus, Dashboard, Feed, LOG_LIMIT, Log, RoutingMode, TOAST_LIMIT,
+        TRAFFIC_SAMPLES, Toast, ToastKind, Traffic,
     },
     traffic::TrafficRecorder,
 };
@@ -38,6 +41,24 @@ impl Source {
     pub fn update(&self, update: impl FnOnce(&mut Dashboard)) {
         update(&mut self.dashboard.lock().expect("Dashboard lock poisoned"));
         self.ctx.request_repaint();
+    }
+
+    pub fn notify(&self, kind: ToastKind, text: impl Into<String>) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let toast = Toast {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            kind,
+            text: text.into(),
+            created: std::time::Instant::now(),
+            duration: kind.hold(),
+            shown_y: None,
+        };
+        self.update(|data| {
+            if data.toasts.len() >= TOAST_LIMIT {
+                data.toasts.pop_front();
+            }
+            data.toasts.push_back(toast);
+        });
     }
 }
 

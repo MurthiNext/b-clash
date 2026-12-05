@@ -122,7 +122,9 @@ impl Entry {
             Self::Theme => "简约 深色 浅色 iridium dark light",
             Self::RememberSize => "保存 尺寸 最大化",
             Self::SystemFrame => "标题栏 原生 关闭 最大化",
-            Self::Core => "重启 启动 停止 重试 取消 版本 加载配置 控制器",
+            Self::Core => {
+                "重启 启动 停止 重试 取消 版本 加载配置 控制器 下载 更新 内核 github geo geosite geoip asn mmdb 补齐 额外 文件"
+            }
             Self::Config => "config.yaml yaml 编辑",
             Self::ConfigDirectory => "配置文件夹 打开",
             Self::WorkDirectory => "工作文件夹 打开",
@@ -601,6 +603,11 @@ fn core_card(
             stage(ui, colors, data);
             ui.add_space(3.0);
             ui.horizontal(|ui| {
+                let installed = managed
+                    .paths
+                    .binary()
+                    .metadata()
+                    .is_ok_and(|info| info.is_file() && info.len() > 0);
                 let action = match data.core {
                     CoreStatus::Starting | CoreStatus::Running => {
                         if ui.button("重启并加载配置").clicked() {
@@ -612,25 +619,50 @@ fn core_card(
                         }
                     }
                     CoreStatus::Failed(_) | CoreStatus::Stopped => {
-                        let label = if matches!(data.core, CoreStatus::Stopped) {
-                            "启动"
+                        if installed {
+                            let label = if matches!(data.core, CoreStatus::Stopped) {
+                                "启动"
+                            } else {
+                                "重试"
+                            };
+                            if ui
+                                .add(
+                                    Button::new(RichText::new(label).color(colors.accent_text))
+                                        .fill(colors.selected),
+                                )
+                                .clicked()
+                            {
+                                Some(Action::Start)
+                            } else if ui.button("重新下载内核").clicked() {
+                                Some(Action::Download)
+                            } else {
+                                None
+                            }
+                        } else if ui
+                            .add(
+                                Button::new(RichText::new("下载内核").color(colors.accent_text))
+                                    .fill(colors.selected),
+                            )
+                            .clicked()
+                        {
+                            Some(Action::Download)
                         } else {
-                            "重试"
-                        };
-                        ui.add(
-                            Button::new(RichText::new(label).color(colors.accent_text))
-                                .fill(colors.selected),
-                        )
-                        .clicked()
-                        .then_some(Action::Start)
+                            None
+                        }
                     }
-                    CoreStatus::Preparing | CoreStatus::Downloading { .. } => {
+                    CoreStatus::Preparing
+                    | CoreStatus::Downloading { .. }
+                    | CoreStatus::Extras { .. } => {
                         ui.button("取消").clicked().then_some(Action::Stop)
                     }
                     CoreStatus::Stopping => None,
                 };
                 if let Some(action) = action {
                     *error = (!managed.request(action)).then(|| "正在处理内核操作".into());
+                }
+                if matches!(data.core, CoreStatus::Starting | CoreStatus::Running) {
+                    ui.add_enabled(false, Button::new("下载内核"))
+                        .on_disabled_hover_text("请先停止内核再下载");
                 }
             });
         })
@@ -645,6 +677,7 @@ pub fn status(ui: &mut Ui, colors: Palette, data: &Dashboard) {
         }
         CoreStatus::Preparing => ("准备内核", colors.muted),
         CoreStatus::Downloading { .. } => ("下载内核", colors.accent_text),
+        CoreStatus::Extras { .. } => ("补齐额外文件", colors.accent_text),
         CoreStatus::Starting => ("启动内核", colors.accent_text),
         CoreStatus::Stopping => ("正在停止", colors.muted),
         CoreStatus::Stopped => ("内核已停止", colors.muted),
@@ -675,7 +708,10 @@ pub fn welcome(ui: &mut Ui, colors: Palette, data: &Dashboard) -> bool {
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                let icon = if matches!(data.core, CoreStatus::Downloading { .. }) {
+                let icon = if matches!(
+                    data.core,
+                    CoreStatus::Downloading { .. } | CoreStatus::Extras { .. }
+                ) {
                     Icon::Download
                 } else {
                     Icon::Options
@@ -713,6 +749,31 @@ fn stage(ui: &mut Ui, colors: Palette, data: &Dashboard) {
                 };
                 ui.label(RichText::new(text).color(colors.muted));
             }
+            return;
+        }
+        CoreStatus::Extras {
+            label,
+            index,
+            count,
+            received,
+            total,
+        } => {
+            let files = (*count).max(1) as f32;
+            let current = if *total > 0 {
+                *received as f32 / *total as f32
+            } else {
+                0.0
+            };
+            let fraction = ((*index as f32 - 1.0) + current) / files;
+            ui.add(
+                ProgressBar::new(fraction.clamp(0.0, 1.0))
+                    .fill(colors.accent_text)
+                    .show_percentage(),
+            );
+            ui.label(
+                RichText::new(format!("正在补齐额外文件 {index}/{count} · {label}"))
+                    .color(colors.muted),
+            );
             return;
         }
         CoreStatus::Starting => "正在等待 mihomo 控制器…",

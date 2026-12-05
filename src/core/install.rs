@@ -44,12 +44,11 @@ fn asset_name(tag: &str) -> Option<String> {
     Some(format!("mihomo-{platform}-{tag}.{format}"))
 }
 
-pub async fn kernel(binary: &Path, source: &Source) -> Result<(), String> {
-    match binary.metadata() {
-        Ok(info) if info.is_file() && info.len() > 0 => return Ok(()),
-        Ok(_) => return Err("内核路径已被占用，请检查数据目录中的 bin".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("无法读取内核（{}）", error.kind())),
+pub async fn download(binary: &Path, source: &Source) -> Result<(), String> {
+    if let Ok(info) = binary.metadata()
+        && !info.is_file()
+    {
+        return Err("内核路径已被占用，请检查数据目录中的 bin".into());
     }
     let parent = binary.parent().expect("Kernel has a parent directory");
     let disk_error = |err: io::Error| format!("无法写入内核目录（{}）", err.kind());
@@ -138,7 +137,7 @@ pub async fn kernel(binary: &Path, source: &Source) -> Result<(), String> {
     }
     candidate.as_file().sync_all().map_err(disk_error)?;
     candidate
-        .persist_noclobber(binary)
+        .persist(binary)
         .map_err(|err| disk_error(err.error))?;
     Ok(())
 }

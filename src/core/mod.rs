@@ -1,8 +1,10 @@
+mod geo;
 mod install;
 mod process;
 
 use std::{
     fs::{self, File},
+    future::Future,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -19,7 +21,7 @@ use tokio::{
 use crate::{
     client::{Api, Selection, Source},
     config::{Config, LocalController},
-    model::{CoreStatus, Dashboard, RoutingMode},
+    model::{CoreStatus, Dashboard, RoutingMode, ToastKind},
     traffic::TrafficRecorder,
 };
 
@@ -78,7 +80,7 @@ impl Paths {
         }
     }
 
-    fn binary(&self) -> PathBuf {
+    pub fn binary(&self) -> PathBuf {
         self.config_dir
             .join("bin")
             .join(format!("mihomo{}", std::env::consts::EXE_SUFFIX))
@@ -89,6 +91,7 @@ impl Paths {
 pub enum Action {
     Start,
     Stop,
+    Download,
 }
 
 pub struct Managed {
@@ -163,10 +166,17 @@ async fn supervise(
         if actions.is_closed() {
             break;
         }
-        if matches!(action, Action::Stop) {
-            reset(&source, CoreStatus::Stopped);
-            next = actions.recv().await;
-            continue;
+        match action {
+            Action::Stop => {
+                reset(&source, CoreStatus::Stopped);
+                next = actions.recv().await;
+                continue;
+            }
+            Action::Download => {
+                next = download_kernel(&paths, &source, &mut actions).await;
+                continue;
+            }
+            Action::Start => {}
         }
         reset(&source, CoreStatus::Preparing);
         let started = tokio::select! {
@@ -224,6 +234,93 @@ async fn supervise(
     traffic.finish_session(&source);
 }
 
+async fn download_kernel(
+    paths: &Paths,
+    source: &Source,
+    actions: &mut mpsc::Receiver<Action>,
+) -> Option<Action> {
+    reset(source, CoreStatus::Preparing);
+    let binary = paths.binary();
+    match phase(install::download(&binary, source), actions).await {
+        Phase::Cancelled => {
+            reset(source, CoreStatus::Stopped);
+            return actions.recv().await;
+        }
+        Phase::Failed(error) => {
+            reset(source, CoreStatus::Failed(format!("内核下载失败：{error}")));
+            return actions.recv().await;
+        }
+        Phase::Done(()) => {}
+    }
+
+    let config = init_config(&paths.config)
+        .map_err(|error| format!("无法初始化 config.yaml（{}）", error.kind()))
+        .and_then(|()| Config::read(&paths.config));
+    let extras = match config {
+        Ok(config) => match phase(geo::complete(&paths.work, &config, source), actions).await {
+            Phase::Done(extras) => extras,
+            Phase::Cancelled => {
+                reset(source, CoreStatus::Stopped);
+                source.notify(ToastKind::Info, "已取消补齐额外文件，内核已下载");
+                return actions.recv().await;
+            }
+            Phase::Failed(error) => {
+                reset(source, CoreStatus::Stopped);
+                source.notify(
+                    ToastKind::Error,
+                    format!("内核已下载，但补齐额外文件失败：{error}"),
+                );
+                return actions.recv().await;
+            }
+        },
+        Err(error) => {
+            reset(source, CoreStatus::Stopped);
+            source.notify(
+                ToastKind::Error,
+                format!("内核已下载，但补齐额外文件失败：{error}"),
+            );
+            return actions.recv().await;
+        }
+    };
+
+    reset(source, CoreStatus::Stopped);
+    if extras.is_empty() {
+        source.notify(ToastKind::Success, "mihomo 内核已下载");
+    } else {
+        source.notify(
+            ToastKind::Success,
+            format!("mihomo 内核已下载，额外文件已补齐：{}", extras.join("、")),
+        );
+    }
+    actions.recv().await
+}
+
+enum Phase<T> {
+    Done(T),
+    Cancelled,
+    Failed(String),
+}
+
+async fn phase<T>(
+    future: impl Future<Output = Result<T, String>>,
+    actions: &mut mpsc::Receiver<Action>,
+) -> Phase<T> {
+    tokio::pin!(future);
+    loop {
+        tokio::select! {
+            biased;
+            command = actions.recv() => match command {
+                Some(Action::Stop) | None => return Phase::Cancelled,
+                Some(Action::Start | Action::Download) => {}
+            },
+            result = &mut future => return match result {
+                Ok(value) => Phase::Done(value),
+                Err(error) => Phase::Failed(error),
+            },
+        }
+    }
+}
+
 async fn start(
     paths: &Paths,
     source: &Source,
@@ -243,7 +340,19 @@ async fn start(
     let store_fake_ip = config.stores_fake_ip();
     let proxy_groups = config.proxy_groups.take().unwrap_or_default();
     let binary = paths.binary();
-    install::kernel(&binary, source).await?;
+    verify_kernel(&binary)?;
+    match geo::complete(&paths.work, &config, source).await {
+        Ok(labels) if !labels.is_empty() => {
+            source.notify(
+                ToastKind::Success,
+                format!("额外文件已补齐：{}", labels.join("、")),
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            source.notify(ToastKind::Error, format!("补齐额外文件失败：{error}"));
+        }
+    }
     let mut controller = config.controller()?;
     controller.check_listeners()?;
     let local = controller.local.take();
@@ -265,12 +374,31 @@ async fn start(
     Ok((process, api))
 }
 
+fn verify_kernel(binary: &Path) -> Result<(), String> {
+    match binary.metadata() {
+        Ok(info) if info.is_file() && info.len() > 0 => Ok(()),
+        Ok(info) if info.is_file() => {
+            Err("mihomo 内核文件为空，请在「选项 / 内核」中重新下载".into())
+        }
+        Ok(_) => Err("内核路径已被占用，请检查数据目录中的 bin".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err("未找到 mihomo 内核，请在「选项 / 内核」中手动下载".into())
+        }
+        Err(error) => Err(format!("无法读取内核（{}）", error.kind())),
+    }
+}
+
 fn reset(source: &Source, core: CoreStatus) {
     source.update(|data| {
+        let revision = data.revision.wrapping_add(1);
+        let owns_instance = data.owns_instance;
+        let traffic_history = std::mem::take(&mut data.traffic_history);
+        let toasts = std::mem::take(&mut data.toasts);
         *data = Dashboard {
-            revision: data.revision.wrapping_add(1),
-            owns_instance: data.owns_instance,
-            traffic_history: std::mem::take(&mut data.traffic_history),
+            revision,
+            owns_instance,
+            traffic_history,
+            toasts,
             core,
             ..Dashboard::default()
         };
