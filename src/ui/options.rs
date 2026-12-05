@@ -9,7 +9,7 @@ use crate::{
     core::{Action, Managed},
     desktop,
     model::{CoreStatus, Dashboard},
-    settings::{Accent, CloseBehavior, Preferences, Settings, Theme},
+    settings::{Accent, CloseBehavior, GithubProxy, Preferences, Settings, Theme},
 };
 
 use super::{
@@ -66,6 +66,7 @@ impl Section {
                 Entry::SilentStart,
                 Entry::CloseBehavior,
                 Entry::AutoElevate,
+                Entry::GithubProxy,
             ],
             Self::Appearance => &[Entry::Theme, Entry::Accent, Entry::Zoom],
             Self::Window => &[Entry::RememberSize, Entry::SystemFrame],
@@ -81,6 +82,7 @@ enum Entry {
     SilentStart,
     CloseBehavior,
     AutoElevate,
+    GithubProxy,
     Accent,
     Zoom,
     Theme,
@@ -99,6 +101,7 @@ impl Entry {
             Self::SilentStart => "静默启动",
             Self::CloseBehavior => "关闭后行为",
             Self::AutoElevate => "自提权至管理员",
+            Self::GithubProxy => "GitHub 代理加速",
             Self::Accent => "主题色",
             Self::Zoom => "界面缩放",
             Self::Theme => "主题",
@@ -117,6 +120,7 @@ impl Entry {
             Self::SilentStart => "托盘 后台 隐藏",
             Self::CloseBehavior => "退出 托盘",
             Self::AutoElevate => "tun uac 提权 权限",
+            Self::GithubProxy => "下载 加速 镜像 代理 github gh-proxy githubproxy releases raw",
             Self::Accent => "颜色 强调色 调色板 恢复默认 accent",
             Self::Zoom => "比例 dpi scale zoom",
             Self::Theme => "简约 深色 浅色 iridium dark light",
@@ -456,6 +460,19 @@ fn render_row(
         Entry::AutoElevate => {
             widgets::toggle_row(ui, &mut settings.auto_elevate, label, ROW_HEIGHT, colors)
         }
+        Entry::GithubProxy => setting_row(ui, entry, |ui| {
+            widgets::select(
+                "github-proxy",
+                settings.github_proxy.label(),
+                200.0_f32.min(ui.available_width()),
+                colors,
+            )
+            .show_ui(ui, |ui| {
+                for proxy in GithubProxy::ALL {
+                    ui.selectable_value(&mut settings.github_proxy, proxy, proxy.label());
+                }
+            });
+        }),
         Entry::Accent => setting_row(ui, entry, |ui| {
             accent_picker(ui, colors, label, &mut settings.accent);
         }),

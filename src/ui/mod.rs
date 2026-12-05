@@ -151,7 +151,7 @@ impl App {
             ),
             TextureOptions::LINEAR,
         );
-        let managed = Managed::new(cc.egui_ctx.clone(), paths)?;
+        let managed = Managed::new(cc.egui_ctx.clone(), paths, saved.github_proxy)?;
         let proxy_icons = ProxyIcons::new(
             managed
                 .paths
@@ -429,6 +429,10 @@ impl eframe::App for App {
                     self.workspace(ui, palette, &mut data, custom_frame, maximized);
                 });
             show_toasts(ctx, &mut data);
+        }
+        if self.preferences.values.github_proxy != previous.github_proxy {
+            self.managed
+                .set_github_proxy(self.preferences.values.github_proxy);
         }
         let values = &mut self.preferences.values;
         if !values.remember_window {

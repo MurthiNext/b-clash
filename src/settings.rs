@@ -86,6 +86,52 @@ pub struct Settings {
     pub start_hidden: bool,
     pub close_behavior: CloseBehavior,
     pub auto_elevate: bool,
+    pub github_proxy: GithubProxy,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GithubProxy {
+    #[default]
+    None,
+    ProxyCc,
+    GhProxyCom,
+}
+
+impl GithubProxy {
+    pub const ALL: [Self; 3] = [Self::None, Self::ProxyCc, Self::GhProxyCom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "不代理",
+            Self::ProxyCc => "https://githubproxy.cc/",
+            Self::GhProxyCom => "https://gh-proxy.com/",
+        }
+    }
+
+    pub fn prefix(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::ProxyCc => Some("https://githubproxy.cc/"),
+            Self::GhProxyCom => Some("https://gh-proxy.com/"),
+        }
+    }
+
+    pub fn code(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::ProxyCc => 1,
+            Self::GhProxyCom => 2,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::ProxyCc,
+            2 => Self::GhProxyCom,
+            _ => Self::None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +166,7 @@ impl Default for Settings {
             start_hidden: false,
             close_behavior: CloseBehavior::Exit,
             auto_elevate: false,
+            github_proxy: GithubProxy::None,
         }
     }
 }

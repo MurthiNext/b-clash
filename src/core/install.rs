@@ -11,7 +11,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
-use crate::{client::Source, model::CoreStatus};
+use crate::{client::Source, model::CoreStatus, settings::GithubProxy};
+
+use super::net;
 
 const LATEST: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest";
 const RELEASES: &str = "https://github.com/MetaCubeX/mihomo/releases/download";
@@ -44,7 +46,7 @@ fn asset_name(tag: &str) -> Option<String> {
     Some(format!("mihomo-{platform}-{tag}.{format}"))
 }
 
-pub async fn download(binary: &Path, source: &Source) -> Result<(), String> {
+pub async fn download(binary: &Path, source: &Source, proxy: GithubProxy) -> Result<(), String> {
     if let Ok(info) = binary.metadata()
         && !info.is_file()
     {
@@ -64,8 +66,10 @@ pub async fn download(binary: &Path, source: &Source) -> Result<(), String> {
         .user_agent(concat!("b-clash/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(180))
-        .redirect(Policy::custom(|attempt| {
-            if attempt.previous().len() < 8 && github_download(attempt.url()) {
+        .redirect(Policy::custom(move |attempt| {
+            if attempt.previous().len() < 8
+                && (github_download(attempt.url()) || net::is_proxy_host(attempt.url(), proxy))
+            {
                 attempt.follow()
             } else {
                 attempt.error("Unexpected kernel release redirect")
@@ -98,7 +102,11 @@ pub async fn download(binary: &Path, source: &Source) -> Result<(), String> {
     if !(1..=MAX_ARCHIVE_BYTES).contains(&total) {
         return Err("官方发布中的内核压缩包大小异常".into());
     }
-    let mut download = response(&client, &format!("{RELEASES}/{tag}/{name}")).await?;
+    let mut download = response(
+        &client,
+        &net::proxied(&format!("{RELEASES}/{tag}/{name}"), proxy),
+    )
+    .await?;
     let mut archive = tempfile::tempfile_in(parent).map_err(disk_error)?;
     let mut hash = Sha256::new();
     let mut received = 0;

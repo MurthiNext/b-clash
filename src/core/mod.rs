@@ -1,5 +1,6 @@
 mod geo;
 mod install;
+mod net;
 mod process;
 
 use std::{
@@ -7,7 +8,10 @@ use std::{
     future::Future,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
     time::Duration,
 };
 
@@ -22,6 +26,7 @@ use crate::{
     client::{Api, Selection, Source},
     config::{Config, LocalController},
     model::{CoreStatus, Dashboard, RoutingMode, ToastKind},
+    settings::GithubProxy,
     traffic::TrafficRecorder,
 };
 
@@ -101,11 +106,12 @@ pub struct Managed {
     pub mode: mpsc::Sender<RoutingMode>,
     control: Option<mpsc::Sender<Action>>,
     supervisor: Option<JoinHandle<()>>,
+    proxy: Arc<AtomicU8>,
     runtime: Runtime,
 }
 
 impl Managed {
-    pub fn new(ctx: egui::Context, paths: Paths) -> io::Result<Self> {
+    pub fn new(ctx: egui::Context, paths: Paths, proxy: GithubProxy) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -119,8 +125,15 @@ impl Managed {
         let (control, actions) = mpsc::channel(1);
         let (select, selections) = mpsc::channel(1);
         let (mode, modes) = mpsc::channel(1);
-        let supervisor =
-            runtime.spawn(supervise(paths.clone(), source, actions, selections, modes));
+        let proxy = Arc::new(AtomicU8::new(proxy.code()));
+        let supervisor = runtime.spawn(supervise(
+            paths.clone(),
+            source,
+            actions,
+            selections,
+            modes,
+            proxy.clone(),
+        ));
         Ok(Self {
             paths,
             dashboard,
@@ -128,6 +141,7 @@ impl Managed {
             mode,
             control: Some(control),
             supervisor: Some(supervisor),
+            proxy,
             runtime,
         })
     }
@@ -136,6 +150,10 @@ impl Managed {
         self.control
             .as_ref()
             .is_some_and(|channel| channel.try_send(action).is_ok())
+    }
+
+    pub fn set_github_proxy(&self, proxy: GithubProxy) {
+        self.proxy.store(proxy.code(), Ordering::Relaxed);
     }
 
     pub fn runtime_handle(&self) -> &Handle {
@@ -158,6 +176,7 @@ async fn supervise(
     mut actions: mpsc::Receiver<Action>,
     mut selections: mpsc::Receiver<Selection>,
     mut modes: mpsc::Receiver<RoutingMode>,
+    proxy: Arc<AtomicU8>,
 ) {
     let mut next = Some(Action::Start);
     let mut lock = None;
@@ -173,19 +192,21 @@ async fn supervise(
                 continue;
             }
             Action::Download => {
-                next = download_kernel(&paths, &source, &mut actions).await;
+                let github_proxy = GithubProxy::from_code(proxy.load(Ordering::Relaxed));
+                next = download_kernel(&paths, &source, &mut actions, github_proxy).await;
                 continue;
             }
             Action::Start => {}
         }
         reset(&source, CoreStatus::Preparing);
+        let github_proxy = GithubProxy::from_code(proxy.load(Ordering::Relaxed));
         let started = tokio::select! {
             biased;
             command = actions.recv() => {
                 next = command;
                 continue;
             }
-            result = start(&paths, &source, &mut lock, &mut traffic) => result,
+            result = start(&paths, &source, &mut lock, &mut traffic, github_proxy) => result,
         };
         let (mut process, api) = match started {
             Ok(instance) => instance,
@@ -238,10 +259,11 @@ async fn download_kernel(
     paths: &Paths,
     source: &Source,
     actions: &mut mpsc::Receiver<Action>,
+    proxy: GithubProxy,
 ) -> Option<Action> {
     reset(source, CoreStatus::Preparing);
     let binary = paths.binary();
-    match phase(install::download(&binary, source), actions).await {
+    match phase(install::download(&binary, source, proxy), actions).await {
         Phase::Cancelled => {
             reset(source, CoreStatus::Stopped);
             return actions.recv().await;
@@ -257,22 +279,24 @@ async fn download_kernel(
         .map_err(|error| format!("无法初始化 config.yaml（{}）", error.kind()))
         .and_then(|()| Config::read(&paths.config));
     let extras = match config {
-        Ok(config) => match phase(geo::complete(&paths.work, &config, source), actions).await {
-            Phase::Done(extras) => extras,
-            Phase::Cancelled => {
-                reset(source, CoreStatus::Stopped);
-                source.notify(ToastKind::Info, "已取消补齐额外文件，内核已下载");
-                return actions.recv().await;
+        Ok(config) => {
+            match phase(geo::complete(&paths.work, &config, source, proxy), actions).await {
+                Phase::Done(extras) => extras,
+                Phase::Cancelled => {
+                    reset(source, CoreStatus::Stopped);
+                    source.notify(ToastKind::Info, "已取消补齐额外文件，内核已下载");
+                    return actions.recv().await;
+                }
+                Phase::Failed(error) => {
+                    reset(source, CoreStatus::Stopped);
+                    source.notify(
+                        ToastKind::Error,
+                        format!("内核已下载，但补齐额外文件失败：{error}"),
+                    );
+                    return actions.recv().await;
+                }
             }
-            Phase::Failed(error) => {
-                reset(source, CoreStatus::Stopped);
-                source.notify(
-                    ToastKind::Error,
-                    format!("内核已下载，但补齐额外文件失败：{error}"),
-                );
-                return actions.recv().await;
-            }
-        },
+        }
         Err(error) => {
             reset(source, CoreStatus::Stopped);
             source.notify(
@@ -326,6 +350,7 @@ async fn start(
     source: &Source,
     lock: &mut Option<File>,
     traffic: &mut TrafficRecorder,
+    proxy: GithubProxy,
 ) -> Result<(Process, Api), String> {
     if lock.is_none() {
         let acquired = paths.lock().await;
@@ -341,7 +366,7 @@ async fn start(
     let proxy_groups = config.proxy_groups.take().unwrap_or_default();
     let binary = paths.binary();
     verify_kernel(&binary)?;
-    match geo::complete(&paths.work, &config, source).await {
+    match geo::complete(&paths.work, &config, source, proxy).await {
         Ok(labels) if !labels.is_empty() => {
             source.notify(
                 ToastKind::Success,

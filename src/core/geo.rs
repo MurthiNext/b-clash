@@ -8,7 +8,9 @@ use std::{
 use reqwest::{Client, Url, redirect::Policy};
 use tempfile::NamedTempFile;
 
-use crate::{client::Source, config::Config, model::CoreStatus};
+use crate::{client::Source, config::Config, model::CoreStatus, settings::GithubProxy};
+
+use super::net;
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -22,8 +24,9 @@ pub async fn complete(
     work: &Path,
     config: &Config,
     source: &Source,
+    proxy: GithubProxy,
 ) -> Result<Vec<&'static str>, String> {
-    let Some(files) = plan(work, config) else {
+    let Some(files) = plan(work, config, proxy) else {
         return Ok(Vec::new());
     };
     let client = Client::builder()
@@ -57,7 +60,7 @@ pub async fn complete(
     Ok(downloaded)
 }
 
-fn plan(work: &Path, config: &Config) -> Option<Vec<Database>> {
+fn plan(work: &Path, config: &Config, proxy: GithubProxy) -> Option<Vec<Database>> {
     let names = fs::read_dir(work)
         .ok()?
         .filter_map(|entry| {
@@ -75,14 +78,14 @@ fn plan(work: &Path, config: &Config) -> Option<Vec<Database>> {
         if !present(&names, &["geoip.dat"]) {
             files.push(Database {
                 label: "GEOIP",
-                url: urls.geo_ip.clone(),
+                url: net::proxied(&urls.geo_ip, proxy),
                 path: target(work, &names, "GeoIP.dat", &["geoip.dat"]),
             });
         }
     } else if !present(&names, &["country.mmdb", "geoip.db", "geoip.metadb"]) {
         files.push(Database {
             label: "GEOIP",
-            url: urls.mmdb.clone(),
+            url: net::proxied(&urls.mmdb, proxy),
             path: target(
                 work,
                 &names,
@@ -94,7 +97,7 @@ fn plan(work: &Path, config: &Config) -> Option<Vec<Database>> {
     if !present(&names, &["asn.mmdb"]) {
         files.push(Database {
             label: "ASN",
-            url: urls.asn.clone(),
+            url: net::proxied(&urls.asn, proxy),
             path: target(work, &names, "ASN.mmdb", &["asn.mmdb"]),
         });
     }
@@ -102,7 +105,7 @@ fn plan(work: &Path, config: &Config) -> Option<Vec<Database>> {
         // GeoSite 最后下载：中途失败时下次启动仍能继续补齐。
         files.push(Database {
             label: "GEOSITE",
-            url: urls.geo_site.clone(),
+            url: net::proxied(&urls.geo_site, proxy),
             path: work.join("GeoSite.dat"),
         });
     }
