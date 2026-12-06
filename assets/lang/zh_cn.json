@@ -85,6 +85,7 @@
 
     "bclash.rules.loading": "正在读取规则…",
     "bclash.rules.search": "搜索规则或策略…",
+    "bclash.rules.count": "共 %s 条规则",
     "bclash.rules.no_matches": "没有匹配的规则",
     "bclash.rules.disabled": "已禁用",
 

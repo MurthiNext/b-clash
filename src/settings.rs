@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{self, Write},
     path::PathBuf,
@@ -75,7 +76,7 @@ impl TryFrom<String> for Accent {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub theme: Theme,
@@ -89,6 +90,7 @@ pub struct Settings {
     pub close_behavior: CloseBehavior,
     pub auto_elevate: bool,
     pub github_proxy: GithubProxy,
+    pub table_widths: BTreeMap<String, Vec<u32>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +171,7 @@ impl Default for Settings {
             close_behavior: CloseBehavior::Exit,
             auto_elevate: false,
             github_proxy: GithubProxy::None,
+            table_widths: BTreeMap::new(),
         }
     }
 }
@@ -176,11 +179,11 @@ impl Default for Settings {
 impl Settings {
     pub const ZOOMS: [u16; 6] = [75, 100, 125, 150, 175, 200];
 
-    pub fn scale(self) -> f32 {
+    pub fn scale(&self) -> f32 {
         f32::from(self.zoom) / 100.0
     }
 
-    pub fn initial_size(self) -> [f32; 2] {
+    pub fn initial_size(&self) -> [f32; 2] {
         if self.remember_window
             && let Some(size) = self.window_size
         {
@@ -200,6 +203,11 @@ impl Settings {
             self.window_size = None;
             self.window_maximized = false;
         }
+        for widths in self.table_widths.values_mut() {
+            widths.retain(|width| (16..=4096).contains(width));
+        }
+        self.table_widths.remove("connections");
+        self.table_widths.remove("rules");
     }
 }
 
@@ -226,10 +234,11 @@ impl Preferences {
             Err(error) => (Settings::default(), Some(error)),
         };
         values.normalize();
+        let saved = values.clone();
         Self {
             values,
             path,
-            saved: values,
+            saved,
             save_at: None,
             error,
             readable,
@@ -265,7 +274,7 @@ impl Preferences {
         }
         match self.write() {
             Ok(()) => {
-                self.saved = self.values;
+                self.saved = self.values.clone();
                 self.error = None;
             }
             Err(error) => {

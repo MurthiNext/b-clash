@@ -120,13 +120,15 @@ impl Proxies {
         let (selection, content_right) = if width < 420.0 {
             ui.horizontal(|ui| {
                 widgets::caption(ui, i18n::get("bclash.proxies.groups"), colors);
-                let width = (ui.available_width() - 28.0).clamp(0.0, 230.0);
-                widgets::select("proxy-group", &self.group, width, colors).show_ui(ui, |ui| {
-                    for &(name, _) in &groups {
-                        if ui.selectable_label(*name == self.group, name).clicked() {
-                            self.browse(name);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let width = (ui.available_width() - 8.0).clamp(0.0, 230.0);
+                    widgets::select("proxy-group", &self.group, width, colors).show_ui(ui, |ui| {
+                        for &(name, _) in &groups {
+                            if ui.selectable_label(*name == self.group, name).clicked() {
+                                self.browse(name);
+                            }
                         }
-                    }
+                    });
                 });
             });
             self.members(ui, colors, &view, ready, data.switching, icons)

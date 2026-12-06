@@ -167,6 +167,8 @@ pub fn list_item(
     }
 }
 
+pub const CONTROL_HEIGHT: f32 = 28.0;
+
 pub fn search(
     ui: &mut Ui,
     colors: Palette,
@@ -181,13 +183,14 @@ pub fn search(
         top: 4,
         bottom: 4,
     };
-    let search = TextEdit::singleline(query)
-        .hint_text(RichText::new(hint).color(colors.muted))
-        .background_color(colors.raised)
-        .margin(margin)
-        .min_size(Vec2::new(0.0, 28.0))
-        .desired_width((width - margin.sum().x).max(0.0));
-    let response = ui.add(search);
+    let response = ui.add(
+        TextEdit::singleline(query)
+            .hint_text(RichText::new(hint).color(colors.muted))
+            .background_color(colors.raised)
+            .margin(margin)
+            .min_size(Vec2::new(0.0, CONTROL_HEIGHT))
+            .desired_width((width - margin.sum().x).max(0.0)),
+    );
     Icon::Search.paint(
         ui,
         Pos2::new(response.rect.left() + 15.0, response.rect.center().y),
@@ -204,14 +207,32 @@ pub fn search(
     response
 }
 
-pub fn select(id: &str, label: impl Into<String>, width: f32, colors: Palette) -> egui::ComboBox {
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(RichText::new(label.into()).color(colors.secondary))
-        .width(width)
-        .truncate()
-        .icon(move |ui, rect, _, open| {
-            chevron(ui, rect.center(), open, colors);
+pub struct Select(egui::ComboBox);
+
+impl Select {
+    pub fn show_ui<R>(
+        self,
+        ui: &mut Ui,
+        menu: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::InnerResponse<Option<R>> {
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
+            self.0.show_ui(ui, menu)
         })
+        .inner
+    }
+}
+
+pub fn select(id: &str, label: impl Into<String>, width: f32, colors: Palette) -> Select {
+    Select(
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(RichText::new(label.into()).color(colors.secondary))
+            .width(width)
+            .truncate()
+            .icon(move |ui, rect, _, open| {
+                chevron(ui, rect.center(), open, colors);
+            }),
+    )
 }
 
 pub fn centered_choice(
@@ -223,7 +244,7 @@ pub fn centered_choice(
     menu: impl FnOnce(&mut Ui),
 ) {
     let width = width.min(ui.available_width());
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 23.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, CONTROL_HEIGHT), Sense::click());
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(WidgetType::ComboBox, ui.is_enabled(), label);
         info.current_text_value = Some(value.to_owned());

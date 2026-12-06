@@ -115,7 +115,7 @@ impl App {
         hidden: bool,
         startup_error: Option<String>,
     ) -> io::Result<Self> {
-        let saved = preferences.values;
+        let saved = preferences.values.clone();
         let palette = Palette::new(saved.theme, saved.accent);
         theme::init(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, saved.theme, palette);
@@ -128,7 +128,7 @@ impl App {
         let tray = if desktop::SUPPORTED {
             match desktop::Tray::new(cc) {
                 Ok(tray) => {
-                    if let Err(error) = tray.set_enabled(uses_tray(saved)) {
+                    if let Err(error) = tray.set_enabled(uses_tray(&saved)) {
                         options.set_desktop_error(Some(error.to_string()));
                     }
                     Some(tray)
@@ -334,7 +334,12 @@ impl App {
                             ui.add_space(4.0);
                         }
                         if page == Page::Traffic {
-                            self.pages.traffic(ui, palette, data);
+                            self.pages.traffic(
+                                ui,
+                                palette,
+                                data,
+                                &mut self.preferences.values.table_widths,
+                            );
                             return;
                         }
                         if !running {
@@ -350,9 +355,24 @@ impl App {
                                 &self.managed.test,
                                 &mut self.proxy_icons,
                             ),
-                            Page::Rules => self.pages.rules(ui, palette, &data.rules),
-                            Page::Logs => self.pages.logs(ui, palette, data),
-                            Page::Connections => self.pages.connections(ui, palette, data),
+                            Page::Rules => self.pages.rules(
+                                ui,
+                                palette,
+                                &data.rules,
+                                &mut self.preferences.values.table_widths,
+                            ),
+                            Page::Logs => self.pages.logs(
+                                ui,
+                                palette,
+                                data,
+                                &mut self.preferences.values.table_widths,
+                            ),
+                            Page::Connections => self.pages.connections(
+                                ui,
+                                palette,
+                                data,
+                                &mut self.preferences.values.table_widths,
+                            ),
                             Page::Traffic | Page::Options => unreachable!(),
                         }
                     });
@@ -386,7 +406,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let previous = self.preferences.values;
+        let previous = self.preferences.values.clone();
         let palette = self.palette;
         let viewport = ctx.input(|input| input.viewport().clone());
         if self.tray.as_ref().is_some_and(desktop::Tray::is_hidden) {
@@ -473,11 +493,11 @@ impl eframe::App for App {
             set_window_corners(_frame, values.system_frame);
             ctx.request_repaint();
         }
-        if uses_tray(*values) != uses_tray(previous)
+        if uses_tray(values) != uses_tray(&previous)
             && let Some(tray) = &self.tray
         {
             self.options.set_desktop_error(
-                tray.set_enabled(uses_tray(*values))
+                tray.set_enabled(uses_tray(values))
                     .err()
                     .map(|e| e.to_string()),
             );
@@ -506,7 +526,7 @@ impl eframe::App for App {
     }
 }
 
-fn uses_tray(settings: Settings) -> bool {
+fn uses_tray(settings: &Settings) -> bool {
     settings.start_hidden || settings.close_behavior == CloseBehavior::Tray
 }
 

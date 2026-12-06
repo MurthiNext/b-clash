@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 use eframe::egui::{
     self, Align, Button, Color32, Label, Layout, Pos2, RichText, Sense, Stroke, Ui, Vec2,
 };
-use egui_extras::{Column, TableBuilder, TableRow};
+use egui_extras::{Column, TableBody, TableBuilder, TableRow};
 
 use crate::{
     i18n,
@@ -36,7 +36,13 @@ impl Pages {
         self.detail = None;
     }
 
-    pub fn rules(&mut self, ui: &mut Ui, colors: Palette, feed: &Feed<Rules>) {
+    pub fn rules(
+        &mut self,
+        ui: &mut Ui,
+        colors: Palette,
+        feed: &Feed<Rules>,
+        widths: &mut BTreeMap<String, Vec<u32>>,
+    ) {
         feed_error(ui, colors, feed);
         let Some(rules) = &feed.value else {
             waiting(
@@ -55,62 +61,77 @@ impl Pages {
             .filter(|(_, rule)| matches(&query, &[&rule.kind, &rule.payload, &rule.proxy]))
             .collect();
         ui.horizontal(|ui| {
-            widgets::search(
+            ui.spacing_mut().interact_size.y = widgets::CONTROL_HEIGHT;
+            widgets::caption(
                 ui,
+                &i18n::format("bclash.rules.count", &[&rules.rules.len()]),
                 colors,
-                &mut self.rule_search,
-                i18n::get("bclash.rules.search"),
-                205.0,
             );
-            counter(ui, colors, shown.len(), rules.rules.len());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                widgets::search(
+                    ui,
+                    colors,
+                    &mut self.rule_search,
+                    i18n::get("bclash.rules.search"),
+                    205.0,
+                );
+            });
         });
         if shown.is_empty() {
             empty(ui, colors, i18n::get("bclash.rules.no_matches"));
             return;
         }
-        let target_width = (ui.available_width() * 0.23).min(205.0);
         colors.card(10).show(ui, |ui| {
+            let width = ui.available_width();
+            let spacing = ui.spacing().item_spacing.x;
+            let policy = (width * 0.23).min(205.0);
+            let matched = (width - 42.0 - 120.0 - policy - 60.0 - spacing * 4.0).max(120.0);
             table(
                 ui,
-                "rules",
-                &[target_width, 60.0],
+                "rules-v2",
+                widths,
                 &[
-                    i18n::get("bclash.column.index"),
-                    i18n::get("bclash.column.type"),
-                    i18n::get("bclash.column.match"),
-                    i18n::get("bclash.column.policy"),
-                    i18n::get("bclash.column.hits"),
+                    (42.0, i18n::get("bclash.column.index")),
+                    (120.0, i18n::get("bclash.column.type")),
+                    (matched, i18n::get("bclash.column.match")),
+                    (policy, i18n::get("bclash.column.policy")),
+                    (0.0, i18n::get("bclash.column.hits")),
                 ],
                 colors,
-                false,
-            )
-            .body(|body| {
-                body.rows(29.0, shown.len(), |mut row| {
-                    row.set_overline(true);
-                    let (index, rule) = shown[row.index()];
-                    let tint = if rule.extra.as_ref().is_some_and(|info| info.disabled) {
-                        colors.muted
-                    } else {
-                        colors.text
-                    };
-                    cell(&mut row, &(index + 1).to_string(), colors.muted);
-                    cell(&mut row, &rule.kind, tint);
-                    cell(&mut row, &rule.payload, tint);
-                    cell(&mut row, &rule.proxy, tint);
-                    let hits = rule.extra.as_ref().map_or("—".into(), |info| {
-                        if info.disabled {
-                            i18n::get("bclash.rules.disabled").to_owned()
+                |body| {
+                    body.rows(29.0, shown.len(), |mut row| {
+                        row.set_overline(true);
+                        let (index, rule) = shown[row.index()];
+                        let tint = if rule.extra.as_ref().is_some_and(|info| info.disabled) {
+                            colors.muted
                         } else {
-                            info.hit_count.to_string()
-                        }
+                            colors.text
+                        };
+                        cell(&mut row, &(index + 1).to_string(), colors.muted);
+                        cell(&mut row, &rule.kind, tint);
+                        cell(&mut row, &rule.payload, tint);
+                        cell(&mut row, &rule.proxy, tint);
+                        let hits = rule.extra.as_ref().map_or("—".into(), |info| {
+                            if info.disabled {
+                                i18n::get("bclash.rules.disabled").to_owned()
+                            } else {
+                                info.hit_count.to_string()
+                            }
+                        });
+                        cell(&mut row, &hits, colors.muted);
                     });
-                    cell(&mut row, &hits, colors.muted);
-                })
-            });
+                },
+            );
         });
     }
 
-    pub fn logs(&mut self, ui: &mut Ui, colors: Palette, data: &mut Dashboard) {
+    pub fn logs(
+        &mut self,
+        ui: &mut Ui,
+        colors: Palette,
+        data: &mut Dashboard,
+        widths: &mut BTreeMap<String, Vec<u32>>,
+    ) {
         let Some(kernel_level) = data.log_level else {
             empty(ui, colors, i18n::get("bclash.logs.silent"));
             return;
@@ -126,13 +147,7 @@ impl Pages {
             return;
         };
         ui.horizontal(|ui| {
-            widgets::search(
-                ui,
-                colors,
-                &mut self.log_search,
-                i18n::get("bclash.logs.search"),
-                205.0,
-            );
+            ui.spacing_mut().interact_size.y = widgets::CONTROL_HEIGHT;
             widgets::select("log-level", selected.label(), 100.0, colors).show_ui(ui, |ui| {
                 for filter in LogFilter::ALL {
                     ui.selectable_value(&mut selected, filter, filter.label());
@@ -147,6 +162,15 @@ impl Pages {
             {
                 logs.clear();
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                widgets::search(
+                    ui,
+                    colors,
+                    &mut self.log_search,
+                    i18n::get("bclash.logs.search"),
+                    205.0,
+                );
+            });
         });
         if selected != log_filter {
             self.log_filter = Some(selected);
@@ -178,42 +202,47 @@ impl Pages {
             table(
                 ui,
                 "logs",
-                &[],
+                widths,
                 &[
-                    i18n::get("bclash.column.time"),
-                    i18n::get("bclash.column.level"),
-                    i18n::get("bclash.column.content"),
+                    (65.0, i18n::get("bclash.column.time")),
+                    (67.0, i18n::get("bclash.column.level")),
+                    (0.0, i18n::get("bclash.column.content")),
                 ],
                 colors,
-                false,
-            )
-            .body(|body| {
-                body.rows(27.0, shown.len(), |mut row| {
-                    row.set_overline(true);
-                    let log = shown[row.index()];
-                    cell(&mut row, &log.time, colors.muted);
-                    let tint = match log.level() {
-                        Some(LogLevel::Warn) => colors.orange,
-                        Some(LogLevel::Error) => colors.red,
-                        Some(LogLevel::Info) => colors.accent_text,
-                        _ => colors.muted,
-                    };
-                    cell(&mut row, &log.level.to_uppercase(), tint);
-                    row.col(|ui| {
-                        ui.add(
-                            Label::new(&log.message)
-                                .selectable(true)
-                                .truncate()
-                                .show_tooltip_when_elided(false),
-                        )
-                        .on_hover_text(&log.message);
+                |body| {
+                    body.rows(27.0, shown.len(), |mut row| {
+                        row.set_overline(true);
+                        let log = shown[row.index()];
+                        cell(&mut row, &log.time, colors.muted);
+                        let tint = match log.level() {
+                            Some(LogLevel::Warn) => colors.orange,
+                            Some(LogLevel::Error) => colors.red,
+                            Some(LogLevel::Info) => colors.accent_text,
+                            _ => colors.muted,
+                        };
+                        cell(&mut row, &log.level.to_uppercase(), tint);
+                        row.col(|ui| {
+                            ui.add(
+                                Label::new(&log.message)
+                                    .selectable(true)
+                                    .truncate()
+                                    .show_tooltip_when_elided(false),
+                            )
+                            .on_hover_text(&log.message);
+                        });
                     });
-                })
-            });
+                },
+            );
         });
     }
 
-    pub fn connections(&mut self, ui: &mut Ui, colors: Palette, data: &Dashboard) {
+    pub fn connections(
+        &mut self,
+        ui: &mut Ui,
+        colors: Palette,
+        data: &Dashboard,
+        widths: &mut BTreeMap<String, Vec<u32>>,
+    ) {
         feed_error(ui, colors, &data.traffic);
         let snapshot = data.connections.value.as_ref();
         let last = data
@@ -263,14 +292,17 @@ impl Pages {
             return;
         };
         ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = widgets::CONTROL_HEIGHT;
             ui.label(RichText::new(i18n::get("bclash.connections.title")).strong());
-            widgets::search(
-                ui,
-                colors,
-                &mut self.connection_search,
-                i18n::get("bclash.connections.search"),
-                205.0,
-            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                widgets::search(
+                    ui,
+                    colors,
+                    &mut self.connection_search,
+                    i18n::get("bclash.connections.search"),
+                    205.0,
+                );
+            });
         });
         let query = self.connection_search.trim().to_lowercase();
         let shown: Vec<_> = snapshot
@@ -302,38 +334,42 @@ impl Pages {
             );
         } else {
             colors.card(10).show(ui, |ui| {
+                let width = ui.available_width();
+                let spacing = ui.spacing().item_spacing.x;
+                let target = (width * 0.29).min(240.0);
+                let route = (width * 0.25).min(210.0);
+                let rule = (width - target - route - 144.0 - spacing * 4.0).max(120.0);
                 table(
                     ui,
-                    "connections",
-                    &[72.0, 72.0],
+                    "connections-v2",
+                    widths,
                     &[
-                        i18n::get("bclash.column.target"),
-                        i18n::get("bclash.column.route"),
-                        i18n::get("bclash.column.rule"),
-                        i18n::get("bclash.column.download"),
-                        i18n::get("bclash.column.upload"),
+                        (target, i18n::get("bclash.column.target")),
+                        (route, i18n::get("bclash.column.route")),
+                        (rule, i18n::get("bclash.column.rule")),
+                        (72.0, i18n::get("bclash.column.download")),
+                        (0.0, i18n::get("bclash.column.upload")),
                     ],
                     colors,
-                    true,
-                )
-                .body(|body| {
-                    body.rows(28.0, shown.len(), |mut row| {
-                        row.set_overline(true);
-                        let connection = shown[row.index()];
-                        cell(&mut row, &connection.metadata.destination(), colors.text);
-                        cell(&mut row, &connection.route(), colors.accent_text);
-                        cell(&mut row, &connection.matched_rule(), colors.muted);
-                        cell(&mut row, &bytes(connection.download), colors.text);
-                        cell(&mut row, &bytes(connection.upload), colors.text);
-                        if row
-                            .response()
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            self.detail = Some(connection.clone());
-                        }
-                    })
-                });
+                    |body| {
+                        body.rows(28.0, shown.len(), |mut row| {
+                            row.set_overline(true);
+                            let connection = shown[row.index()];
+                            cell(&mut row, &connection.metadata.destination(), colors.text);
+                            cell(&mut row, &connection.route(), colors.accent_text);
+                            cell(&mut row, &connection.matched_rule(), colors.muted);
+                            cell(&mut row, &bytes(connection.download), colors.text);
+                            cell(&mut row, &bytes(connection.upload), colors.text);
+                            if row
+                                .response()
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.detail = Some(connection.clone());
+                            }
+                        });
+                    },
+                );
             });
         }
         if let Some(detail) = &mut self.detail {
@@ -357,7 +393,13 @@ impl Pages {
         }
     }
 
-    pub fn traffic(&mut self, ui: &mut Ui, colors: Palette, data: &Dashboard) {
+    pub fn traffic(
+        &mut self,
+        ui: &mut Ui,
+        colors: Palette,
+        data: &Dashboard,
+        widths: &mut BTreeMap<String, Vec<u32>>,
+    ) {
         let history = &data.traffic_history;
         if let Some(error) = &history.error {
             notice(ui, colors, error);
@@ -372,20 +414,23 @@ impl Pages {
             return;
         };
 
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = widgets::CONTROL_HEIGHT;
             for group in TrafficGroup::ALL {
                 let tab = ui.selectable_value(&mut self.traffic_group, group, group.label());
                 if group == TrafficGroup::Processes {
                     tab.on_hover_text(i18n::get("bclash.traffic.process_hint"));
                 }
             }
-            widgets::search(
-                ui,
-                colors,
-                &mut self.traffic_search,
-                i18n::get("bclash.traffic.search"),
-                176.0,
-            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                widgets::search(
+                    ui,
+                    colors,
+                    &mut self.traffic_search,
+                    i18n::get("bclash.traffic.search"),
+                    176.0,
+                );
+            });
         });
         widgets::caption(ui, i18n::get("bclash.traffic.note"), colors);
 
@@ -419,28 +464,27 @@ impl Pages {
                 table(
                     ui,
                     "traffic-history",
-                    &[size, size, count, size],
+                    widths,
                     &[
-                        i18n::get("bclash.column.name"),
-                        i18n::get("bclash.column.upload"),
-                        i18n::get("bclash.column.download"),
-                        i18n::get("bclash.column.connections"),
-                        i18n::get("bclash.column.traffic"),
+                        (size, i18n::get("bclash.column.name")),
+                        (size, i18n::get("bclash.column.upload")),
+                        (size, i18n::get("bclash.column.download")),
+                        (count, i18n::get("bclash.column.connections")),
+                        (0.0, i18n::get("bclash.column.traffic")),
                     ],
                     colors,
-                    false,
-                )
-                .body(|body| {
-                    body.rows(28.0, shown.len(), |mut row| {
-                        row.set_overline(true);
-                        let (name, usage) = shown[row.index()];
-                        cell(&mut row, name, colors.text);
-                        cell(&mut row, &bytes(usage.upload), colors.green);
-                        cell(&mut row, &bytes(usage.download), colors.accent_text);
-                        cell(&mut row, &usage.connections.to_string(), colors.muted);
-                        cell(&mut row, &bytes(usage.total()), colors.text);
-                    });
-                });
+                    |body| {
+                        body.rows(28.0, shown.len(), |mut row| {
+                            row.set_overline(true);
+                            let (name, usage) = shown[row.index()];
+                            cell(&mut row, name, colors.text);
+                            cell(&mut row, &bytes(usage.upload), colors.green);
+                            cell(&mut row, &bytes(usage.download), colors.accent_text);
+                            cell(&mut row, &usage.connections.to_string(), colors.muted);
+                            cell(&mut row, &bytes(usage.total()), colors.text);
+                        });
+                    },
+                );
             });
         });
     }
@@ -495,44 +539,82 @@ fn palette_column(
     });
 }
 
-fn table<'a>(
-    ui: &'a mut Ui,
+fn table(
+    ui: &mut Ui,
     id: &'static str,
-    trailing: &[f32],
-    headers: &[&str],
+    widths: &mut BTreeMap<String, Vec<u32>>,
+    columns: &[(f32, &str)],
     colors: Palette,
-    clickable: bool,
-) -> egui_extras::Table<'a> {
-    let width = ui.available_width();
-    let connections = [(width * 0.29).min(240.0), (width * 0.25).min(210.0)];
+    add_body: impl FnOnce(TableBody<'_>),
+) {
+    const MIN_COLUMN_WIDTH: f32 = 40.0;
+    const MIN_LAST_WIDTH: f32 = 64.0;
+
+    let last = columns.len() - 1;
+    let spacing = ui.spacing().item_spacing.x;
+    let available = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0);
+    let budget =
+        (available - spacing * last as f32 - MIN_LAST_WIDTH).max(MIN_COLUMN_WIDTH * last as f32);
+    let saved = widths.get(id).filter(|saved| saved.len() == last);
+    let mut fixed: Vec<f32> = (0..last)
+        .map(|index| {
+            saved
+                .and_then(|saved| saved.get(index))
+                .map_or(columns[index].0, |width| *width as f32)
+        })
+        .collect();
+    let total: f32 = fixed.iter().sum();
+    let overflow = total > budget;
+    if overflow {
+        let scale = budget / total;
+        for width in &mut fixed {
+            *width = (*width * scale).max(MIN_COLUMN_WIDTH);
+        }
+    }
+    let total: f32 = fixed.iter().sum();
+    let caps: Vec<f32> = (0..last)
+        .map(|index| (budget - (total - fixed[index])).max(MIN_COLUMN_WIDTH))
+        .collect();
     let body = TableBuilder::new(ui)
         .id_salt(id)
         .auto_shrink([false, false])
         .min_scrolled_height(0.0)
         .cell_layout(Layout::left_to_right(Align::Center))
-        .sense(if clickable {
+        .sense(if id == "connections-v2" {
             Sense::click()
         } else {
             Sense::hover()
         });
-    let lead: &[f32] = match id {
-        "rules" => &[42.0, 120.0],
-        "logs" => &[65.0, 67.0],
-        "connections" => &connections,
-        _ => &[],
-    };
-    let body = lead.iter().fold(body, |body, width| {
-        body.column(Column::exact(*width).clip(true))
+    if overflow {
+        body.reset();
+    }
+    let body = (0..last).fold(body, |body, index| {
+        let width = fixed[index].min(caps[index]).max(MIN_COLUMN_WIDTH);
+        body.column(
+            Column::initial(width)
+                .resizable(true)
+                .clip(true)
+                .range(MIN_COLUMN_WIDTH..=caps[index]),
+        )
     });
-    let body = body.column(Column::remainder().clip(true));
-    let body = trailing.iter().fold(body, |body, width| {
-        body.column(Column::exact(*width).clip(true))
-    });
-    body.header(26.0, |mut row| {
-        for header in headers {
+    let body = body.column(Column::remainder().clip(true).resizable(false));
+    let table = body.header(26.0, |mut row| {
+        for (_, header) in columns {
             row.col(|ui| widgets::caption(ui, header, colors));
         }
-    })
+    });
+    table.body(|body| {
+        let current: Vec<u32> = body
+            .widths()
+            .iter()
+            .take(last)
+            .map(|width| width.round().max(1.0) as u32)
+            .collect();
+        if widths.get(id) != Some(&current) {
+            widths.insert(id.to_owned(), current);
+        }
+        add_body(body);
+    });
 }
 
 fn cell(row: &mut TableRow<'_, '_>, text: &str, color: Color32) {
@@ -555,14 +637,6 @@ fn matches(query: &str, values: &[&str]) -> bool {
         || values
             .iter()
             .any(|value| value.to_lowercase().contains(query))
-}
-
-fn counter(ui: &mut Ui, colors: Palette, shown: usize, total: usize) {
-    ui.label(theme::digits(
-        format!("{shown} / {total}"),
-        12.0,
-        colors.muted,
-    ));
 }
 
 pub(super) fn feed_error<T>(ui: &mut Ui, colors: Palette, feed: &Feed<T>) {

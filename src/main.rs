@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (directory, restarting) = desktop::launch_context()?;
     let paths = core::Paths::new(directory, restarting);
     let preferences = settings::Preferences::load(paths.config_dir.join("settings.json"));
-    let saved = preferences.values;
+    let saved = preferences.values.clone();
     let startup_error = if desktop::SUPPORTED && saved.auto_elevate && !desktop::is_elevated() {
         match desktop::request_elevation(&paths.config_dir) {
             Ok(()) => return Ok(()),
