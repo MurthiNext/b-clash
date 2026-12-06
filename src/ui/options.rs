@@ -474,7 +474,7 @@ fn render_row(
             widgets::select(
                 "github-proxy",
                 settings.github_proxy.label(),
-                200.0_f32.min(ui.available_width()),
+                SELECT_WIDTH.min(ui.available_width()),
                 colors,
             )
             .show_ui(ui, |ui| {
