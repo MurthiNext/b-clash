@@ -20,7 +20,7 @@ use eframe::egui::{
 
 use crate::{
     core::{Managed, Paths},
-    desktop,
+    desktop, i18n,
     model::{CoreStatus, Dashboard, RoutingMode, ToastKind},
     settings::{CloseBehavior, Preferences, Settings},
 };
@@ -67,12 +67,12 @@ impl Page {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Proxies => "代理",
-            Self::Rules => "规则",
-            Self::Logs => "日志",
-            Self::Connections => "连接",
-            Self::Traffic => "流量",
-            Self::Options => "选项",
+            Self::Proxies => i18n::get("bclash.page.proxies"),
+            Self::Rules => i18n::get("bclash.page.rules"),
+            Self::Logs => i18n::get("bclash.page.logs"),
+            Self::Connections => i18n::get("bclash.page.connections"),
+            Self::Traffic => i18n::get("bclash.page.traffic"),
+            Self::Options => i18n::get("bclash.page.options"),
         }
     }
 
@@ -134,7 +134,10 @@ impl App {
                     Some(tray)
                 }
                 Err(error) => {
-                    options.set_desktop_error(Some(format!("无法初始化系统托盘（{error}）")));
+                    options.set_desktop_error(Some(i18n::format(
+                        "bclash.desktop.tray_init",
+                        &[&error],
+                    )));
                     None
                 }
             }
@@ -231,7 +234,7 @@ impl App {
                 );
                 title.spacing_mut().item_spacing.x = 5.0;
                 title.image((self.logo.id(), Vec2::splat(18.0)));
-                title.label(RichText::new("B Clash").size(15.0));
+                title.label(RichText::new(i18n::get("bclash.app.name")).size(15.0));
                 if custom_frame {
                     window_drag(ui, brand, maximized);
                 }
@@ -240,7 +243,7 @@ impl App {
                     if widgets::list_item(
                         ui,
                         Some(Icon::Options),
-                        "选项",
+                        i18n::get("bclash.page.options"),
                         self.page == Page::Options,
                         palette,
                     )
@@ -259,7 +262,7 @@ impl App {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add_space(8.0);
-                            widgets::caption(ui, "控制台", palette);
+                            widgets::caption(ui, i18n::get("bclash.nav.console"), palette);
                         });
                         ui.add_space(4.0);
                         for page in Page::NAVIGATION {
@@ -673,16 +676,19 @@ fn routing_mode_control(
             let response = ui.add_enabled(ready, button);
             if !ready {
                 response.on_disabled_hover_text(if data.changing_mode {
-                    "正在切换模式…"
+                    i18n::get("bclash.mode.switching")
                 } else {
-                    data.routing_mode.error.as_deref().unwrap_or("等待内核模式")
+                    data.routing_mode
+                        .error
+                        .as_deref()
+                        .unwrap_or(i18n::get("bclash.mode.waiting"))
                 });
             } else if response.clicked() && !selected {
                 if sender.try_send(mode).is_ok() {
                     data.changing_mode = true;
                     data.mode_error = None;
                 } else {
-                    data.mode_error = Some("无法提交模式切换请求".into());
+                    data.mode_error = Some(i18n::get("bclash.mode.request_failed").into());
                 }
             }
         }
@@ -690,7 +696,7 @@ fn routing_mode_control(
     if let Some(error) = &data.mode_error {
         ui.add(
             Label::new(
-                RichText::new("模式切换失败")
+                RichText::new(i18n::get("bclash.mode.switch_failed"))
                     .size(11.0)
                     .color(palette.orange),
             )
@@ -738,13 +744,18 @@ fn title_bar(
             },
         );
         label.append(
-            "返回主页",
+            i18n::get("bclash.nav.back_home"),
             6.0,
             egui::TextFormat::simple(egui::FontId::proportional(13.0), palette.text),
         );
         let button = start.add(Button::new(label).corner_radius(7));
-        button
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "返回主页"));
+        button.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                i18n::get("bclash.nav.back_home"),
+            )
+        });
         left = button.rect.right();
         back = button.clicked();
     }

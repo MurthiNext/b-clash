@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     client::{Selection, TestRequest},
+    i18n,
     model::{
         Catalog, ConfiguredGroup, Dashboard, GLOBAL_GROUP, Proxy, ProxyProviders, RoutingMode,
         TestProgress,
@@ -45,13 +46,22 @@ impl Proxies {
     ) {
         feed_error(ui, colors, &data.proxies);
         if let Some(Err(error)) = &data.switch_result {
-            notice(ui, colors, &format!("切换代理失败：{error}"));
+            notice(
+                ui,
+                colors,
+                &i18n::format("bclash.proxies.switch_failed", &[error]),
+            );
         }
         if let Some(error) = &data.test_error {
             notice(ui, colors, error);
         }
         let Some(catalog) = &data.proxies.value else {
-            waiting(ui, colors, "正在读取代理组…", data.proxies.error.is_some());
+            waiting(
+                ui,
+                colors,
+                i18n::get("bclash.proxies.loading"),
+                data.proxies.error.is_some(),
+            );
             return;
         };
         let configured: HashMap<_, _> = data
@@ -85,7 +95,7 @@ impl Proxies {
             )
         });
         let Some((first, _)) = groups.first() else {
-            empty(ui, colors, "没有可显示的代理组");
+            empty(ui, colors, i18n::get("bclash.proxies.empty_groups"));
             return;
         };
         let displayed = groups
@@ -109,7 +119,7 @@ impl Proxies {
         let width = ui.available_width();
         let (selection, content_right) = if width < 420.0 {
             ui.horizontal(|ui| {
-                widgets::caption(ui, "代理组", colors);
+                widgets::caption(ui, i18n::get("bclash.proxies.groups"), colors);
                 let width = (ui.available_width() - 28.0).clamp(0.0, 230.0);
                 widgets::select("proxy-group", &self.group, width, colors).show_ui(ui, |ui| {
                     for &(name, _) in &groups {
@@ -158,7 +168,7 @@ impl Proxies {
                 data.test_error = None;
                 data.testing = Some(TestProgress::default());
             } else {
-                data.test_error = Some("无法提交测速请求，请重新连接".into());
+                data.test_error = Some(i18n::get("bclash.proxies.test_request_failed").into());
             }
         }
         let Some(selection) = selection else {
@@ -168,7 +178,7 @@ impl Proxies {
             data.switching = true;
             data.switch_result = None;
         } else {
-            data.switch_result = Some(Err("无法提交请求，请重新连接".into()));
+            data.switch_result = Some(Err(i18n::get("bclash.proxies.request_failed").into()));
         }
     }
 
@@ -208,15 +218,16 @@ impl Proxies {
         header_row(ui, "member-title", 28.0, |ui| {
             ui.add(
                 Label::new(theme::digits(
-                    format!("已测可用 {available} / {}", all.len()),
+                    i18n::format("bclash.proxies.available", &[&available, &all.len()]),
                     13.0,
                     colors.muted,
                 ))
                 .show_tooltip_when_elided(false),
             )
-            .on_hover_text("可用数仅统计已有成功测速结果的节点");
+            .on_hover_text(i18n::get("bclash.proxies.available_hint"));
             if switching {
-                ui.spinner().on_hover_text("正在切换代理…");
+                ui.spinner()
+                    .on_hover_text(i18n::get("bclash.proxies.switching"));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(source) = view.icon(&self.group, group) {
@@ -236,14 +247,20 @@ impl Proxies {
         });
         let route = view.route(group);
         let current = if route.is_empty() {
-            "当前出站：由 mihomo 决定".to_owned()
+            i18n::get("bclash.proxies.outbound_auto").to_owned()
         } else {
-            format!("当前出站：{route}")
+            i18n::format("bclash.proxies.outbound", &[&route])
         };
         let search_changed = header_row(ui, "member-toolbar", 32.0, |ui| {
             let width = (ui.available_width() * 0.35).clamp(120.0, 176.0);
-            let changed =
-                widgets::search(ui, colors, &mut self.search, "搜索节点…", width).changed();
+            let changed = widgets::search(
+                ui,
+                colors,
+                &mut self.search,
+                i18n::get("bclash.proxies.search"),
+                width,
+            )
+            .changed();
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(
                     Label::new(RichText::new(&current).size(12.0).color(colors.secondary))
@@ -257,7 +274,10 @@ impl Proxies {
         });
         if group.automatic() && !group.fixed.is_empty() {
             if ui
-                .add_enabled(can_switch, Button::new("恢复自动"))
+                .add_enabled(
+                    can_switch,
+                    Button::new(i18n::get("bclash.proxies.restore_auto")),
+                )
                 .clicked()
             {
                 selection = Some(Selection::Automatic {
@@ -265,7 +285,7 @@ impl Proxies {
                 });
             }
         } else if !group.selectable() {
-            widgets::caption(ui, "由内核自动选择", colors);
+            widgets::caption(ui, i18n::get("bclash.proxies.auto_selected"), colors);
         }
         ui.separator();
 
@@ -278,9 +298,9 @@ impl Proxies {
                 ui,
                 colors,
                 if all.is_empty() {
-                    "此代理组没有节点"
+                    i18n::get("bclash.proxies.group_empty")
                 } else {
-                    "没有匹配的节点"
+                    i18n::get("bclash.proxies.no_matches")
                 },
             );
             return (selection, ui.max_rect().right());
@@ -359,12 +379,16 @@ fn group_list<'a>(
 ) -> Option<&'a str> {
     header_row(ui, "group-title", 28.0, |ui| {
         ui.label(theme::digits(
-            format!("{} 组", groups.len()),
+            i18n::format("bclash.proxies.group_count", &[&groups.len()]),
             13.0,
             colors.muted,
         ));
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.label(RichText::new("代理组").size(16.0).strong());
+            ui.label(
+                RichText::new(i18n::get("bclash.proxies.groups"))
+                    .size(16.0)
+                    .strong(),
+            );
         });
     });
     ui.spacing_mut().item_spacing.y = 5.0;
@@ -448,9 +472,9 @@ fn group_card(
             ui.label(&group.kind);
             let route = view.route(group);
             if !route.is_empty() {
-                ui.label(format!("当前出站：{route}"));
+                ui.label(i18n::format("bclash.proxies.outbound", &[&route]));
             }
-            ui.label(format!("延迟：{}", latency.label()));
+            ui.label(i18n::format("bclash.proxies.latency", &[&latency.label()]));
         })
         .clicked()
 }
@@ -497,8 +521,8 @@ impl Member<'_> {
         let top = rect.top() + 20.0;
         let bottom = rect.bottom() - 20.0;
         let state = match (pinned, active) {
-            (true, _) => "已固定",
-            (_, true) => "使用中",
+            (true, _) => i18n::get("bclash.proxies.pinned"),
+            (_, true) => i18n::get("bclash.proxies.active"),
             _ => "",
         };
         let mut name_right = right;
@@ -524,7 +548,7 @@ impl Member<'_> {
             .proxy
             .map(|proxy| proxy.kind.as_str())
             .filter(|kind| !kind.is_empty())
-            .unwrap_or("类型未知");
+            .unwrap_or(i18n::get("bclash.proxies.type_unknown"));
         let udp = self.proxy.and_then(|proxy| proxy.udp);
         let delay = self.latency.paint(ui, Pos2::new(right, bottom), colors);
         let mut details = text_job(kind, 11.5, colors.muted);
@@ -541,20 +565,20 @@ impl Member<'_> {
             .on_hover_ui(|ui| {
                 ui.label(RichText::new(self.name).strong());
                 let udp = match udp {
-                    Some(true) => "支持 UDP",
-                    Some(false) => "不支持 UDP",
-                    None => "UDP 支持未知",
+                    Some(true) => i18n::get("bclash.proxies.udp_supported"),
+                    Some(false) => i18n::get("bclash.proxies.udp_unsupported"),
+                    None => i18n::get("bclash.proxies.udp_unknown"),
                 };
                 ui.label(format!("{kind} · {udp} · {}", self.latency.label()));
                 if let Some(proxy) = self.proxy {
                     let route = view.route(proxy);
                     if !route.is_empty() {
-                        ui.label(format!("当前出站：{route}"));
+                        ui.label(i18n::format("bclash.proxies.outbound", &[&route]));
                     }
                 }
                 if !state.is_empty() {
                     ui.label(if active && pinned {
-                        "使用中 · 已固定"
+                        i18n::get("bclash.proxies.active_pinned")
                     } else {
                         state
                     });
@@ -664,10 +688,10 @@ enum Latency {
 impl Latency {
     fn label(self) -> String {
         match self {
-            Self::Measured(delay) => format!("{delay} ms"),
-            Self::Unavailable => "不可用".into(),
-            Self::Untested => "未测速".into(),
-            Self::Unknown => "暂无数据".into(),
+            Self::Measured(delay) => i18n::format("bclash.common.milliseconds", &[&delay]),
+            Self::Unavailable => i18n::get("bclash.proxies.latency_unavailable").to_owned(),
+            Self::Untested => i18n::get("bclash.proxies.latency_untested").to_owned(),
+            Self::Unknown => i18n::get("bclash.proxies.latency_unknown").to_owned(),
         }
     }
 

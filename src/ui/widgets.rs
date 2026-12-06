@@ -4,6 +4,7 @@ use eframe::egui::{
 };
 
 use super::theme::{CONTROL_RADIUS, ICON_FONT, Palette};
+use crate::i18n;
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -58,10 +59,10 @@ pub enum WindowControl {
 
 pub fn window_button(ui: &mut Ui, control: WindowControl, colors: Palette) -> Response {
     let title = match control {
-        WindowControl::Minimize => "最小化",
-        WindowControl::Maximize => "最大化",
-        WindowControl::Restore => "还原",
-        WindowControl::Close => "关闭",
+        WindowControl::Minimize => i18n::get("bclash.window.minimize"),
+        WindowControl::Maximize => i18n::get("bclash.window.maximize"),
+        WindowControl::Restore => i18n::get("bclash.window.restore"),
+        WindowControl::Close => i18n::get("bclash.window.close"),
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), title));

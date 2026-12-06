@@ -8,7 +8,7 @@ use std::{
 use reqwest::{Client, Url, redirect::Policy};
 use tempfile::NamedTempFile;
 
-use crate::{client::Source, config::Config, model::CoreStatus, settings::GithubProxy};
+use crate::{client::Source, config::Config, i18n, model::CoreStatus, settings::GithubProxy};
 
 use super::net;
 
@@ -35,7 +35,7 @@ pub async fn complete(
         .timeout(Duration::from_secs(180))
         .redirect(Policy::limited(8))
         .build()
-        .map_err(|_| "无法初始化额外文件下载连接".to_owned())?;
+        .map_err(|_| i18n::get("bclash.error.extras_connect").to_owned())?;
 
     let count = files.len();
     let mut downloaded = Vec::with_capacity(count);
@@ -134,36 +134,36 @@ fn target(work: &Path, names: &[String], preferred: &str, candidates: &[&str]) -
 
 impl Database {
     async fn fetch(&self, client: &Client, progress: impl Fn(u64, u64)) -> Result<(), String> {
-        let url = Url::parse(&self.url).map_err(|_| format!("{} 下载地址无效", self.label))?;
+        let url = Url::parse(&self.url)
+            .map_err(|_| i18n::format("bclash.geo.invalid_url", &[&self.label]))?;
         if !matches!(url.scheme(), "http" | "https") {
-            return Err(format!("{} 下载地址必须使用 HTTP 或 HTTPS", self.label));
+            return Err(i18n::format("bclash.geo.scheme", &[&self.label]));
         }
         let mut response = client.get(url).send().await.map_err(|error| {
             if error.is_timeout() {
-                format!("{} 下载超时", self.label)
+                i18n::format("bclash.geo.timeout", &[&self.label])
             } else {
-                format!("无法连接 {} 下载地址", self.label)
+                i18n::format("bclash.geo.connect", &[&self.label])
             }
         })?;
         if !response.status().is_success() {
-            return Err(format!(
-                "{} 下载失败（HTTP {}）",
-                self.label,
-                response.status().as_u16()
+            return Err(i18n::format(
+                "bclash.geo.http",
+                &[&self.label, &response.status().as_u16()],
             ));
         }
         const STEP: u64 = 512 * 1024;
         let total = response.content_length().unwrap_or(0);
         if total > MAX_BYTES {
-            return Err(format!("{} 文件大小异常", self.label));
+            return Err(i18n::format("bclash.geo.size", &[&self.label]));
         }
         let directory = self
             .path
             .parent()
             .filter(|path| path.is_dir())
-            .ok_or("额外文件目录不可用")?;
+            .ok_or_else(|| i18n::get("bclash.geo.no_directory").to_owned())?;
         let disk_error =
-            |error: std::io::Error| format!("无法写入额外文件目录（{}）", error.kind());
+            |error: std::io::Error| i18n::format("bclash.error.extras_write", &[&error.kind()]);
         let mut staged = NamedTempFile::new_in(directory).map_err(disk_error)?;
 
         let mut reported = u64::MAX;
@@ -184,22 +184,22 @@ impl Database {
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| format!("{} 下载中断", self.label))?
+            .map_err(|_| i18n::format("bclash.geo.interrupted", &[&self.label]))?
         {
             received += chunk.len() as u64;
             if received > MAX_BYTES {
-                return Err(format!("{} 文件大小异常", self.label));
+                return Err(i18n::format("bclash.geo.size", &[&self.label]));
             }
             staged.write_all(&chunk).map_err(disk_error)?;
             report(received, total);
         }
         if received == 0 {
-            return Err(format!("{} 下载内容为空", self.label));
+            return Err(i18n::format("bclash.geo.empty", &[&self.label]));
         }
         staged.as_file().sync_all().map_err(disk_error)?;
-        staged
-            .persist(&self.path)
-            .map_err(|error| format!("无法保存 {}（{}）", self.label, error.error.kind()))?;
+        staged.persist(&self.path).map_err(|error| {
+            i18n::format("bclash.geo.save", &[&self.label, &error.error.kind()])
+        })?;
         Ok(())
     }
 }

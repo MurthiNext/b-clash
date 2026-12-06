@@ -3,6 +3,8 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{Tray, autostart_enabled, is_elevated, request_elevation, set_autostart};
 
+use crate::i18n;
+
 pub const SUPPORTED: bool = cfg!(windows);
 
 pub fn launch_context() -> std::io::Result<(std::path::PathBuf, bool)> {
@@ -66,8 +68,8 @@ pub use unsupported::*;
 
 pub fn elevation_error(error: std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::Interrupted {
-        "已取消管理员权限请求".into()
+        i18n::get("bclash.desktop.elevation_cancelled").to_owned()
     } else {
-        format!("无法以管理员身份启动（{error}）")
+        i18n::format("bclash.desktop.elevation_failed", &[&error])
     }
 }

@@ -6,6 +6,7 @@ use eframe::egui::{
 use egui_extras::{Column, TableBuilder, TableRow};
 
 use crate::{
+    i18n,
     model::{Connection, Dashboard, Feed, LOG_LIMIT, LogLevel, Rules, TRAFFIC_SAMPLES, Traffic},
     traffic::{TrafficTotals, Usage},
 };
@@ -38,7 +39,12 @@ impl Pages {
     pub fn rules(&mut self, ui: &mut Ui, colors: Palette, feed: &Feed<Rules>) {
         feed_error(ui, colors, feed);
         let Some(rules) = &feed.value else {
-            waiting(ui, colors, "正在读取规则…", feed.error.is_some());
+            waiting(
+                ui,
+                colors,
+                i18n::get("bclash.rules.loading"),
+                feed.error.is_some(),
+            );
             return;
         };
         let query = self.rule_search.trim().to_lowercase();
@@ -49,11 +55,17 @@ impl Pages {
             .filter(|(_, rule)| matches(&query, &[&rule.kind, &rule.payload, &rule.proxy]))
             .collect();
         ui.horizontal(|ui| {
-            widgets::search(ui, colors, &mut self.rule_search, "搜索规则或策略…", 205.0);
+            widgets::search(
+                ui,
+                colors,
+                &mut self.rule_search,
+                i18n::get("bclash.rules.search"),
+                205.0,
+            );
             counter(ui, colors, shown.len(), rules.rules.len());
         });
         if shown.is_empty() {
-            empty(ui, colors, "没有匹配的规则");
+            empty(ui, colors, i18n::get("bclash.rules.no_matches"));
             return;
         }
         let target_width = (ui.available_width() * 0.23).min(205.0);
@@ -62,7 +74,13 @@ impl Pages {
                 ui,
                 "rules",
                 &[target_width, 60.0],
-                &["序号", "类型", "匹配内容", "目标策略", "命中"],
+                &[
+                    i18n::get("bclash.column.index"),
+                    i18n::get("bclash.column.type"),
+                    i18n::get("bclash.column.match"),
+                    i18n::get("bclash.column.policy"),
+                    i18n::get("bclash.column.hits"),
+                ],
                 colors,
                 false,
             )
@@ -81,7 +99,7 @@ impl Pages {
                     cell(&mut row, &rule.proxy, tint);
                     let hits = rule.extra.as_ref().map_or("—".into(), |info| {
                         if info.disabled {
-                            "已禁用".into()
+                            i18n::get("bclash.rules.disabled").to_owned()
                         } else {
                             info.hit_count.to_string()
                         }
@@ -94,7 +112,7 @@ impl Pages {
 
     pub fn logs(&mut self, ui: &mut Ui, colors: Palette, data: &mut Dashboard) {
         let Some(kernel_level) = data.log_level else {
-            empty(ui, colors, "config.yaml 的 log-level 为 silent");
+            empty(ui, colors, i18n::get("bclash.logs.silent"));
             return;
         };
         let log_filter = *self
@@ -104,18 +122,27 @@ impl Pages {
         let failed = data.logs.error.is_some();
         feed_error(ui, colors, &data.logs);
         let Some(logs) = &mut data.logs.value else {
-            waiting(ui, colors, "正在订阅日志…", failed);
+            waiting(ui, colors, i18n::get("bclash.logs.loading"), failed);
             return;
         };
         ui.horizontal(|ui| {
-            widgets::search(ui, colors, &mut self.log_search, "搜索日志…", 205.0);
+            widgets::search(
+                ui,
+                colors,
+                &mut self.log_search,
+                i18n::get("bclash.logs.search"),
+                205.0,
+            );
             widgets::select("log-level", selected.label(), 100.0, colors).show_ui(ui, |ui| {
                 for filter in LogFilter::ALL {
                     ui.selectable_value(&mut selected, filter, filter.label());
                 }
             });
             if ui
-                .add_enabled(!logs.is_empty(), Button::new("清空显示"))
+                .add_enabled(
+                    !logs.is_empty(),
+                    Button::new(i18n::get("bclash.logs.clear")),
+                )
                 .clicked()
             {
                 logs.clear();
@@ -132,7 +159,7 @@ impl Pages {
             .collect();
         widgets::caption(
             ui,
-            &format!("显示 {} 条 · 最多保留最近 {LOG_LIMIT} 条", shown.len()),
+            &i18n::format("bclash.logs.summary", &[&shown.len(), &LOG_LIMIT]),
             colors,
         );
         if shown.is_empty() {
@@ -140,15 +167,27 @@ impl Pages {
                 ui,
                 colors,
                 if logs.is_empty() {
-                    "等待 mihomo 输出日志…"
+                    i18n::get("bclash.logs.waiting")
                 } else {
-                    "没有匹配的日志"
+                    i18n::get("bclash.logs.no_matches")
                 },
             );
             return;
         }
         colors.card(10).show(ui, |ui| {
-            table(ui, "logs", &[], &["时间", "级别", "内容"], colors, false).body(|body| {
+            table(
+                ui,
+                "logs",
+                &[],
+                &[
+                    i18n::get("bclash.column.time"),
+                    i18n::get("bclash.column.level"),
+                    i18n::get("bclash.column.content"),
+                ],
+                colors,
+                false,
+            )
+            .body(|body| {
                 body.rows(27.0, shown.len(), |mut row| {
                     row.set_overline(true);
                     let log = shown[row.index()];
@@ -187,7 +226,7 @@ impl Pages {
             metric(
                 &mut uis[0],
                 colors,
-                "下载速率",
+                i18n::get("bclash.connections.download_rate"),
                 last.map(|s| s.down),
                 last.and_then(|s| s.down_total)
                     .or(totals.map(|s| s.download_total)),
@@ -196,7 +235,7 @@ impl Pages {
             metric(
                 &mut uis[1],
                 colors,
-                "上传速率",
+                i18n::get("bclash.connections.upload_rate"),
                 last.map(|s| s.up),
                 last.and_then(|s| s.up_total)
                     .or(totals.map(|s| s.upload_total)),
@@ -204,10 +243,10 @@ impl Pages {
             );
             colors.card(10).show(&mut uis[2], |ui| {
                 ui.set_min_width(ui.available_width());
-                widgets::caption(ui, "活跃连接", colors);
+                widgets::caption(ui, i18n::get("bclash.connections.active"), colors);
                 let active = totals.map_or("—".into(), |data| data.connections.len().to_string());
                 ui.label(theme::digits(active, 24.0, colors.text));
-                widgets::caption(ui, "每秒刷新", colors);
+                widgets::caption(ui, i18n::get("bclash.connections.refresh"), colors);
             });
         });
         colors
@@ -218,18 +257,18 @@ impl Pages {
             waiting(
                 ui,
                 colors,
-                "正在读取活跃连接…",
+                i18n::get("bclash.connections.loading"),
                 data.connections.error.is_some(),
             );
             return;
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new("连接走向").strong());
+            ui.label(RichText::new(i18n::get("bclash.connections.title")).strong());
             widgets::search(
                 ui,
                 colors,
                 &mut self.connection_search,
-                "搜索目标、进程或代理…",
+                i18n::get("bclash.connections.search"),
                 205.0,
             );
         });
@@ -256,9 +295,9 @@ impl Pages {
                 ui,
                 colors,
                 if snapshot.connections.is_empty() {
-                    "当前没有活跃连接"
+                    i18n::get("bclash.connections.no_active")
                 } else {
-                    "没有匹配的连接"
+                    i18n::get("bclash.connections.no_matches")
                 },
             );
         } else {
@@ -267,7 +306,13 @@ impl Pages {
                     ui,
                     "connections",
                     &[72.0, 72.0],
-                    &["目标", "出站链路", "命中规则", "下载", "上传"],
+                    &[
+                        i18n::get("bclash.column.target"),
+                        i18n::get("bclash.column.route"),
+                        i18n::get("bclash.column.rule"),
+                        i18n::get("bclash.column.download"),
+                        i18n::get("bclash.column.upload"),
+                    ],
                     colors,
                     true,
                 )
@@ -300,11 +345,11 @@ impl Pages {
                 detail.clone_from(current);
             }
             let status = if data.connections.error.is_some() {
-                "连接状态未知"
+                i18n::get("bclash.connections.status_unknown")
             } else if current.is_some() {
-                "活跃连接"
+                i18n::get("bclash.connections.active")
             } else {
-                "连接已结束"
+                i18n::get("bclash.connections.status_closed")
             };
             if !connection_detail(ui.ctx(), colors, detail, status) {
                 self.detail = None;
@@ -318,7 +363,12 @@ impl Pages {
             notice(ui, colors, error);
         }
         let Some(totals) = &history.value else {
-            waiting(ui, colors, "正在读取流量历史…", history.error.is_some());
+            waiting(
+                ui,
+                colors,
+                i18n::get("bclash.traffic.loading"),
+                history.error.is_some(),
+            );
             return;
         };
 
@@ -326,18 +376,18 @@ impl Pages {
             for group in TrafficGroup::ALL {
                 let tab = ui.selectable_value(&mut self.traffic_group, group, group.label());
                 if group == TrafficGroup::Processes {
-                    tab.on_hover_text(
-                        "进程名称由 Mihomo 提供；find-process-mode: always 可启用完整进程匹配",
-                    );
+                    tab.on_hover_text(i18n::get("bclash.traffic.process_hint"));
                 }
             }
-            widgets::search(ui, colors, &mut self.traffic_search, "搜索名称…", 176.0);
+            widgets::search(
+                ui,
+                colors,
+                &mut self.traffic_search,
+                i18n::get("bclash.traffic.search"),
+                176.0,
+            );
         });
-        widgets::caption(
-            ui,
-            "按已采样连接累计 · 采样间未观察到的流量不计入历史",
-            colors,
-        );
+        widgets::caption(ui, i18n::get("bclash.traffic.note"), colors);
 
         let (entries, unknown) = self.traffic_group.entries(totals);
         let query = self.traffic_search.trim().to_lowercase();
@@ -354,9 +404,9 @@ impl Pages {
                 ui,
                 colors,
                 if entries.is_empty() {
-                    "还没有流量记录"
+                    i18n::get("bclash.traffic.no_records")
                 } else {
-                    "没有匹配的流量记录"
+                    i18n::get("bclash.traffic.no_matches")
                 },
             );
             return;
@@ -370,7 +420,13 @@ impl Pages {
                     ui,
                     "traffic-history",
                     &[size, size, count, size],
-                    &["名称", "上传", "下载", "连接", "总流量"],
+                    &[
+                        i18n::get("bclash.column.name"),
+                        i18n::get("bclash.column.upload"),
+                        i18n::get("bclash.column.download"),
+                        i18n::get("bclash.column.connections"),
+                        i18n::get("bclash.column.traffic"),
+                    ],
                     colors,
                     false,
                 )
@@ -403,17 +459,23 @@ impl TrafficGroup {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Processes => "进程",
-            Self::Hosts => "主机",
-            Self::Outbounds => "出口",
+            Self::Processes => i18n::get("bclash.traffic.processes"),
+            Self::Hosts => i18n::get("bclash.traffic.hosts"),
+            Self::Outbounds => i18n::get("bclash.traffic.outbounds"),
         }
     }
 
     fn entries(self, totals: &TrafficTotals) -> (&BTreeMap<String, Usage>, &'static str) {
         match self {
-            Self::Processes => (&totals.processes, "未知进程"),
-            Self::Hosts => (&totals.hosts, "未知主机"),
-            Self::Outbounds => (&totals.outbounds, "未知出口"),
+            Self::Processes => (
+                &totals.processes,
+                i18n::get("bclash.traffic.unknown_process"),
+            ),
+            Self::Hosts => (&totals.hosts, i18n::get("bclash.traffic.unknown_host")),
+            Self::Outbounds => (
+                &totals.outbounds,
+                i18n::get("bclash.traffic.unknown_outbound"),
+            ),
         }
     }
 }
@@ -506,7 +568,7 @@ fn counter(ui: &mut Ui, colors: Palette, shown: usize, total: usize) {
 pub(super) fn feed_error<T>(ui: &mut Ui, colors: Palette, feed: &Feed<T>) {
     if let Some(error) = &feed.error {
         if feed.value.is_some() {
-            notice(ui, colors, &format!("{error} · 显示上次收到的数据"));
+            notice(ui, colors, &i18n::format("bclash.feed.stale", &[error]));
         } else {
             notice(ui, colors, error);
         }
@@ -547,7 +609,7 @@ fn metric(
         let rate = rate.map_or("—".into(), |rate| format!("{}/s", bytes(rate)));
         ui.label(theme::digits(rate, 24.0, tint));
         let total = total.map_or("—".into(), bytes);
-        widgets::caption(ui, &format!("累计 {total}"), colors);
+        widgets::caption(ui, &i18n::format("bclash.common.total", &[&total]), colors);
     });
 }
 
@@ -563,10 +625,13 @@ fn bytes(size: u64) -> String {
 
 fn chart(ui: &mut Ui, colors: Palette, history: Option<&VecDeque<Traffic>>) {
     ui.horizontal(|ui| {
-        ui.label("实时速率");
-        widgets::caption(ui, "最近 60 秒", colors);
+        ui.label(i18n::get("bclash.connections.live_rate"));
+        widgets::caption(ui, i18n::get("bclash.connections.last_minute"), colors);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for (label, tint) in [("上传", colors.green), ("下载", colors.accent_text)] {
+            for (label, tint) in [
+                (i18n::get("bclash.column.upload"), colors.green),
+                (i18n::get("bclash.column.download"), colors.accent_text),
+            ] {
                 ui.label(RichText::new(label).size(11.0).color(colors.muted));
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
                 ui.painter().circle_filled(dot.center(), 3.0, tint);
@@ -587,7 +652,7 @@ fn chart(ui: &mut Ui, colors: Palette, history: Option<&VecDeque<Traffic>>) {
         painter.text(
             graph.center(),
             egui::Align2::CENTER_CENTER,
-            "等待速率样本…",
+            i18n::get("bclash.connections.waiting_samples"),
             egui::FontId::proportional(12.0),
             colors.muted,
         );
@@ -639,7 +704,7 @@ fn connection_detail(
     status: &str,
 ) -> bool {
     let mut open = true;
-    egui::Window::new("连接详情")
+    egui::Window::new(i18n::get("bclash.connections.detail_title"))
         .id(egui::Id::new("connection-detail"))
         .open(&mut open)
         .default_width(400.0)
@@ -650,25 +715,37 @@ fn connection_detail(
             ui.label(RichText::new(status).size(12.0).color(colors.muted));
             ui.separator();
             let fields = [
-                ("目标", meta.destination()),
-                ("来源", meta.source()),
                 (
-                    "入站 / 协议",
+                    i18n::get("bclash.connections.detail_target"),
+                    meta.destination(),
+                ),
+                (i18n::get("bclash.connections.detail_source"), meta.source()),
+                (
+                    i18n::get("bclash.connections.detail_inbound"),
                     format!("{} / {}", meta.inbound, meta.network),
                 ),
-                ("命中规则", connection.matched_rule()),
-                ("出站链路", connection.route()),
                 (
-                    "进程",
+                    i18n::get("bclash.connections.detail_rule"),
+                    connection.matched_rule(),
+                ),
+                (
+                    i18n::get("bclash.connections.detail_route"),
+                    connection.route(),
+                ),
+                (
+                    i18n::get("bclash.connections.detail_process"),
                     if meta.process_path.is_empty() {
                         meta.process.clone()
                     } else {
                         meta.process_path.clone()
                     },
                 ),
-                ("建立时间", connection.start.clone()),
                 (
-                    "累计下载 / 上传",
+                    i18n::get("bclash.connections.detail_started"),
+                    connection.start.clone(),
+                ),
+                (
+                    i18n::get("bclash.connections.detail_traffic"),
                     format!(
                         "{} / {}",
                         bytes(connection.download),
@@ -705,7 +782,7 @@ impl LogFilter {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "全部级别",
+            Self::All => i18n::get("bclash.logs.filter_all"),
             Self::Level(level) => level.label(),
         }
     }

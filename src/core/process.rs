@@ -135,6 +135,8 @@ mod windows {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
+    use crate::i18n;
+
     pub struct Console {
         owned: bool,
     }
@@ -227,7 +229,7 @@ mod windows {
         pub fn assign(&self, child: &Child) -> io::Result<()> {
             let process = child
                 .raw_handle()
-                .ok_or_else(|| io::Error::other("Kernel process has exited"))?;
+                .ok_or_else(|| io::Error::other(i18n::get("bclash.error.kernel_process_exited")))?;
             if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process) } == 0 {
                 return Err(io::Error::last_os_error());
             }

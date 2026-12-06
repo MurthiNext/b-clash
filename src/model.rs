@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::traffic::TrafficTotals;
+use crate::{i18n, traffic::TrafficTotals};
 
 pub const TRAFFIC_SAMPLES: usize = 60;
 pub const LOG_LIMIT: usize = 500;
@@ -127,9 +127,9 @@ impl RoutingMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Rule => "规则",
-            Self::Global => "全局",
-            Self::Direct => "直连",
+            Self::Rule => i18n::get("bclash.routing.rule"),
+            Self::Global => i18n::get("bclash.routing.global"),
+            Self::Direct => i18n::get("bclash.routing.direct"),
         }
     }
 }
@@ -380,10 +380,10 @@ impl LogLevel {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Debug => "DEBUG",
-            Self::Info => "INFO",
-            Self::Warn => "WARN",
-            Self::Error => "ERROR",
+            Self::Debug => i18n::get("bclash.logs.level_debug"),
+            Self::Info => i18n::get("bclash.logs.level_info"),
+            Self::Warn => i18n::get("bclash.logs.level_warn"),
+            Self::Error => i18n::get("bclash.logs.level_error"),
         }
     }
 }

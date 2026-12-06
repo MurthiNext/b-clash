@@ -42,6 +42,8 @@ use windows_sys::{
 
 pub use tray::Tray;
 
+use crate::i18n;
+
 fn registry_result(status: WIN32_ERROR) -> io::Result<()> {
     if status == ERROR_SUCCESS {
         Ok(())
@@ -88,7 +90,7 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
     if command.len() > 260 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "启动命令路径过长",
+            i18n::get("bclash.desktop.autostart_too_long"),
         ));
     }
     let mut key = ptr::null_mut();

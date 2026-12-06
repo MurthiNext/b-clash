@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{client::Source, model::Connections};
+use crate::{client::Source, i18n, model::Connections};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -71,9 +71,9 @@ impl TrafficRecorder {
     pub fn load(&mut self, source: &Source, owns_instance: bool) {
         let result = match File::open(&self.path) {
             Ok(file) => serde_json::from_reader(BufReader::new(file))
-                .map_err(|_| "无法解析 traffic.json".to_owned()),
+                .map_err(|_| i18n::get("bclash.error.traffic_parse").to_owned()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(TrafficTotals::default()),
-            Err(error) => Err(format!("无法读取 traffic.json（{}）", error.kind())),
+            Err(error) => Err(i18n::format("bclash.error.traffic_read", &[&error.kind()])),
         };
         self.writable = owns_instance && result.is_ok();
         self.last_save = Instant::now();
@@ -81,7 +81,8 @@ impl TrafficRecorder {
             Ok(totals) => data.traffic_history.update(Ok(totals)),
             Err(error) => {
                 data.traffic_history.value = Some(TrafficTotals::default());
-                data.traffic_history.error = Some(format!("{error}，本次统计仅保留在内存中"));
+                data.traffic_history.error =
+                    Some(i18n::format("bclash.traffic.memory_only", &[&error]));
             }
         });
     }
@@ -142,7 +143,7 @@ impl TrafficRecorder {
         let error = self
             .write(&totals)
             .err()
-            .map(|error| format!("无法保存 traffic.json（{}），稍后重试", error.kind()));
+            .map(|error| i18n::format("bclash.error.traffic_save", &[&error.kind()]));
         self.dirty = error.is_some();
         source.update(|data| data.traffic_history.error = error);
     }

@@ -5,7 +5,7 @@ use eframe::egui::{
     epaint::Shadow,
 };
 
-use crate::model::TestProgress;
+use crate::{i18n, model::TestProgress};
 
 use super::{PAGE_MARGIN_BOTTOM, theme::Palette, widgets::Icon};
 
@@ -37,9 +37,9 @@ fn button(ui: &mut Ui, colors: Palette, testing: Option<&TestProgress>) -> bool 
             WidgetType::Button,
             !busy,
             if busy {
-                "正在测速"
+                i18n::get("bclash.test.running")
             } else {
-                "测速全部代理节点"
+                i18n::get("bclash.test.all")
             },
         )
     });
@@ -87,12 +87,12 @@ fn button(ui: &mut Ui, colors: Palette, testing: Option<&TestProgress>) -> bool 
     Icon::Gauge.paint(ui, rect.center(), 15.0, tint);
 
     let hint = match testing {
-        Some(testing) if testing.total == 0 => "正在准备测速…".to_owned(),
-        Some(testing) => format!(
-            "正在测速：{} / {} 个节点 · 可用 {}",
-            testing.done, testing.total, testing.available
+        Some(testing) if testing.total == 0 => i18n::get("bclash.test.preparing").to_owned(),
+        Some(testing) => i18n::format(
+            "bclash.test.progress",
+            &[&testing.done, &testing.total, &testing.available],
         ),
-        None => "测速全部代理节点".to_owned(),
+        None => i18n::get("bclash.test.all").to_owned(),
     };
     let response = response.on_hover_text(hint);
     if busy {

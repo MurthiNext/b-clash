@@ -7,6 +7,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Theme {
@@ -29,11 +31,11 @@ impl Theme {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Plain => "简约",
-            Self::Dark => "深色",
-            Self::Light => "浅色",
-            Self::IridiumDark => "Iridium 深色",
-            Self::IridiumLight => "Iridium 浅色",
+            Self::Plain => i18n::get("bclash.theme.plain"),
+            Self::Dark => i18n::get("bclash.theme.dark"),
+            Self::Light => i18n::get("bclash.theme.light"),
+            Self::IridiumDark => i18n::get("bclash.theme.iridium_dark"),
+            Self::IridiumLight => i18n::get("bclash.theme.iridium_light"),
         }
     }
 
@@ -103,9 +105,9 @@ impl GithubProxy {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::None => "不代理",
-            Self::ProxyCc => "https://githubproxy.cc/",
-            Self::GhProxyCom => "https://gh-proxy.com/",
+            Self::None => i18n::get("bclash.github_proxy.none"),
+            Self::ProxyCc => i18n::get("bclash.github_proxy.proxy_cc"),
+            Self::GhProxyCom => i18n::get("bclash.github_proxy.gh_proxy"),
         }
     }
 
@@ -147,8 +149,8 @@ impl CloseBehavior {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Exit => "直接退出",
-            Self::Tray => "挂在托盘",
+            Self::Exit => i18n::get("bclash.close_behavior.exit"),
+            Self::Tray => i18n::get("bclash.close_behavior.tray"),
         }
     }
 }
@@ -214,9 +216,9 @@ impl Preferences {
     pub fn load(path: PathBuf) -> Self {
         let loaded = match File::open(&path) {
             Ok(file) => serde_json::from_reader::<_, Settings>(file)
-                .map_err(|_| "settings.json 无法解析，请修正文件后重新打开 B Clash".to_owned()),
+                .map_err(|_| i18n::get("bclash.error.settings_parse").to_owned()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
-            Err(err) => Err(format!("无法读取 settings.json（{}）", err.kind())),
+            Err(err) => Err(i18n::format("bclash.error.settings_read", &[&err.kind()])),
         };
         let readable = loaded.is_ok();
         let (mut values, error) = match loaded {
@@ -267,7 +269,10 @@ impl Preferences {
                 self.error = None;
             }
             Err(error) => {
-                self.error = Some(format!("无法保存 settings.json（{}）", error.kind()));
+                self.error = Some(i18n::format(
+                    "bclash.error.settings_write",
+                    &[&error.kind()],
+                ));
             }
         }
     }

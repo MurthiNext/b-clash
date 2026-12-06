@@ -21,6 +21,7 @@ use tokio_tungstenite::{
 
 use crate::{
     config::Controller,
+    i18n,
     model::{
         Catalog, Connections, CoreStatus, Dashboard, Feed, GLOBAL_GROUP, LOG_LIMIT, Log, Proxy,
         ProxyProviders, RoutingMode, TOAST_LIMIT, TRAFFIC_SAMPLES, TestProgress, Toast, ToastKind,
@@ -83,7 +84,7 @@ impl Api {
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(5))
             .build()
-            .map_err(|_| "无法初始化控制器连接".to_owned())?;
+            .map_err(|_| i18n::get("bclash.error.controller_connect").to_owned())?;
         Ok(Self { controller, http })
     }
 
@@ -231,7 +232,7 @@ impl Api {
             Selection::Choose { group, .. } | Selection::Automatic { group } => group,
         };
         if matches!(group.as_str(), "" | "." | "..") {
-            return Err("此策略组的名称无法通过控制器地址访问".into());
+            return Err(i18n::get("bclash.error.group_name").to_owned());
         }
         let mut url = self.controller.endpoint.clone();
         url.path_segments_mut()
@@ -258,7 +259,10 @@ impl Api {
             Ok(catalog) => catalog,
             Err(error) => {
                 source.update(|data| data.testing = None);
-                source.notify(ToastKind::Error, format!("无法开始测速：{error}"));
+                source.notify(
+                    ToastKind::Error,
+                    i18n::format("bclash.test.failed", &[&error]),
+                );
                 return;
             }
         };
@@ -266,14 +270,17 @@ impl Api {
             Ok(providers) => providers,
             Err(error) => {
                 source.update(|data| data.testing = None);
-                source.notify(ToastKind::Error, format!("无法开始测速：{error}"));
+                source.notify(
+                    ToastKind::Error,
+                    i18n::format("bclash.test.failed", &[&error]),
+                );
                 return;
             }
         };
         let targets = test_targets(&catalog, &providers);
         if targets.is_empty() {
             source.update(|data| data.testing = None);
-            source.notify(ToastKind::Info, "没有可测速的节点");
+            source.notify(ToastKind::Info, i18n::get("bclash.test.no_targets"));
             return;
         }
         let total = targets.len();
@@ -314,7 +321,7 @@ impl Api {
         });
         source.notify(
             ToastKind::Info,
-            format!("测速完成：{available} / {total} 个节点可用"),
+            i18n::format("bclash.test.completed", &[&available, &total]),
         );
     }
 
@@ -351,7 +358,7 @@ impl Api {
             .map(|body| body.delay)
             .map_err(|err| {
                 if err.is_decode() {
-                    "测速返回了无法识别的数据".to_owned()
+                    i18n::get("bclash.test.decode").to_owned()
                 } else {
                     http_error(err)
                 }
@@ -367,7 +374,7 @@ impl Api {
         let response = self.send(self.request(Method::GET, url)).await?;
         response.json().await.map_err(|err| {
             if err.is_decode() {
-                "控制器返回了无法识别的数据".to_owned()
+                i18n::get("bclash.error.controller_decode").to_owned()
             } else {
                 http_error(err)
             }
@@ -437,16 +444,16 @@ impl Api {
         {
             Ok(Ok((socket, _))) => socket,
             Ok(Err(WsError::Http(response))) => return status_error(response.status()),
-            Ok(Err(WsError::Tls(_))) => return "实时连接的 TLS 验证失败".into(),
-            Ok(Err(_)) => return "无法建立实时连接".into(),
-            Err(_) => return "实时连接超时".into(),
+            Ok(Err(WsError::Tls(_))) => return i18n::get("bclash.error.ws_tls").to_owned(),
+            Ok(Err(_)) => return i18n::get("bclash.error.ws_connect").to_owned(),
+            Err(_) => return i18n::get("bclash.error.ws_timeout").to_owned(),
         };
         source.update(stream.opened);
         loop {
             let message = if let Some(idle_timeout) = stream.idle_timeout {
                 match time::timeout(idle_timeout, socket.next()).await {
                     Ok(message) => message,
-                    Err(_) => return "实时数据已超时".into(),
+                    Err(_) => return i18n::get("bclash.error.ws_idle").to_owned(),
                 }
             } else {
                 socket.next().await
@@ -454,12 +461,14 @@ impl Api {
             let bytes = match message {
                 Some(Ok(Message::Text(text))) => text.into(),
                 Some(Ok(Message::Binary(bytes))) => bytes,
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return "实时连接已断开".into(),
+                Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                    return i18n::get("bclash.error.ws_closed").to_owned();
+                }
                 _ => continue,
             };
             match serde_json::from_slice::<T>(&bytes) {
                 Ok(value) => source.update(|data| (stream.received)(data, value)),
-                Err(_) => return "控制器返回了无法识别的实时数据".into(),
+                Err(_) => return i18n::get("bclash.error.ws_decode").to_owned(),
             }
         }
     }
@@ -559,20 +568,20 @@ fn is_group_kind(proxy: &Proxy) -> bool {
 
 fn http_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
-        "控制器请求超时".into()
+        i18n::get("bclash.error.controller_timeout").to_owned()
     } else if error.is_connect() {
-        "无法连接控制器，请检查 mihomo 是否运行及控制器地址或证书".into()
+        i18n::get("bclash.error.controller_unreachable").to_owned()
     } else {
-        "控制器请求失败".into()
+        i18n::get("bclash.error.controller_request").to_owned()
     }
 }
 
 fn status_error(status: StatusCode) -> String {
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            "控制器拒绝访问，请检查 config.yaml 的 secret 是否与运行配置一致".into()
+            i18n::get("bclash.error.controller_denied").to_owned()
         }
-        _ => format!("控制器返回 HTTP {}", status.as_u16()),
+        _ => i18n::format("bclash.error.controller_http", &[&status.as_u16()]),
     }
 }
 

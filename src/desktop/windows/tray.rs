@@ -24,6 +24,8 @@ use windows_sys::{
     w,
 };
 
+use crate::i18n;
+
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SUBCLASS_ID: usize = 1;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
@@ -59,7 +61,11 @@ impl Tray {
             hIcon: window_icon(hwnd),
             ..Default::default()
         };
-        for (slot, ch) in icon.szTip.iter_mut().zip("B Clash".encode_utf16()) {
+        for (slot, ch) in icon
+            .szTip
+            .iter_mut()
+            .zip(i18n::get("bclash.app.name").encode_utf16())
+        {
             *slot = ch;
         }
         icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -83,7 +89,7 @@ impl Tray {
             )
         } == 0
         {
-            return Err(io::Error::other("无法注册托盘窗口回调"));
+            return Err(io::Error::other(i18n::get("bclash.tray.register_failed")));
         }
         unsafe {
             ChangeWindowMessageFilterEx(hwnd, TRAY_MESSAGE, MSGFLT_ALLOW, ptr::null_mut());
@@ -135,7 +141,7 @@ impl State {
     fn add(&self) -> io::Result<()> {
         if !self.registered.get() {
             if unsafe { Shell_NotifyIconW(NIM_ADD, &self.icon) } == 0 {
-                return Err(io::Error::other("无法添加系统托盘图标"));
+                return Err(io::Error::other(i18n::get("bclash.tray.add_failed")));
             }
             self.registered.set(true);
             unsafe { Shell_NotifyIconW(NIM_SETVERSION, &self.icon) };
@@ -238,11 +244,13 @@ fn tray_menu(hwnd: HWND) -> i32 {
     if menu.is_null() {
         return 0;
     }
+    let open = wide(i18n::get("bclash.tray.open"));
+    let exit = wide(i18n::get("bclash.tray.exit"));
     let mut cursor = POINT::default();
     unsafe {
-        AppendMenuW(menu, MF_STRING, 1, w!("打开 B Clash"));
+        AppendMenuW(menu, MF_STRING, 1, open.as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-        AppendMenuW(menu, MF_STRING, 2, w!("退出"));
+        AppendMenuW(menu, MF_STRING, 2, exit.as_ptr());
         GetCursorPos(&mut cursor);
         SetForegroundWindow(hwnd);
         let command = TrackPopupMenu(
@@ -258,4 +266,8 @@ fn tray_menu(hwnd: HWND) -> i32 {
         PostMessageW(hwnd, WM_NULL, 0, 0);
         command
     }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
 }

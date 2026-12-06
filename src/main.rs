@@ -4,6 +4,7 @@ mod client;
 mod config;
 mod core;
 mod desktop;
+mod i18n;
 mod model;
 mod settings;
 mod traffic;
@@ -39,7 +40,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     eframe::run_native(
-        "B Clash",
+        i18n::get("bclash.app.name"),
         options,
         Box::new(move |cc| {
             Ok(Box::new(ui::App::new(

@@ -25,6 +25,7 @@ use tokio::{
 use crate::{
     client::{Api, Selection, Source, TestRequest},
     config::{Config, LocalController},
+    i18n,
     model::{CoreStatus, Dashboard, RoutingMode, ToastKind},
     settings::GithubProxy,
     traffic::TrafficRecorder,
@@ -59,13 +60,13 @@ impl Paths {
         }
         directory
             .create(&self.work)
-            .map_err(|err| format!("无法创建 B Clash 的数据目录（{}）", err.kind()))?;
+            .map_err(|err| i18n::format("bclash.error.data_dir", &[&err.kind()]))?;
         let lock = File::options()
             .write(true)
             .create(true)
             .truncate(false)
             .open(self.config_dir.join("instance.lock"))
-            .map_err(|err| format!("无法打开实例锁（{}）", err.kind()))?;
+            .map_err(|err| i18n::format("bclash.error.instance_lock_open", &[&err.kind()]))?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             match lock.try_lock() {
@@ -76,10 +77,10 @@ impl Paths {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 Err(std::fs::TryLockError::WouldBlock) => {
-                    return Err("此数据目录已被另一个 B Clash 窗口使用".into());
+                    return Err(i18n::get("bclash.error.instance_in_use").into());
                 }
                 Err(std::fs::TryLockError::Error(error)) => {
-                    return Err(format!("无法锁定实例目录（{}）", error.kind()));
+                    return Err(i18n::format("bclash.error.instance_lock", &[&error.kind()]));
                 }
             }
         }
@@ -228,8 +229,10 @@ async fn supervise(
         let command = tokio::select! {
             result = process.wait() => {
                 let error = match result {
-                    Ok(status) => format!("mihomo 已退出（{status}），请检查配置后重试"),
-                    Err(error) => format!("无法获取 mihomo 进程状态（{}）", error.kind()),
+                    Ok(status) => i18n::format("bclash.error.mihomo_exited", &[&status]),
+                    Err(error) => {
+                        i18n::format("bclash.error.process_status", &[&error.kind()])
+                    }
                 };
                 drop(process);
                 traffic.finish_session(&source);
@@ -248,7 +251,7 @@ async fn supervise(
                 drop(process);
                 reset(
                     &source,
-                    CoreStatus::Failed(format!("无法确认内核已停止（{}）", error.kind())),
+                    CoreStatus::Failed(i18n::format("bclash.error.stop_confirm", &[&error.kind()])),
                 );
                 next = if command.is_some() {
                     actions.recv().await
@@ -275,14 +278,17 @@ async fn download_kernel(
             return actions.recv().await;
         }
         Phase::Failed(error) => {
-            reset(source, CoreStatus::Failed(format!("内核下载失败：{error}")));
+            reset(
+                source,
+                CoreStatus::Failed(i18n::format("bclash.error.kernel_download", &[&error])),
+            );
             return actions.recv().await;
         }
         Phase::Done(()) => {}
     }
 
     let config = init_config(&paths.config)
-        .map_err(|error| format!("无法初始化 config.yaml（{}）", error.kind()))
+        .map_err(|error| i18n::format("bclash.error.config_init", &[&error.kind()]))
         .and_then(|()| Config::read(&paths.config));
     let extras = match config {
         Ok(config) => {
@@ -290,14 +296,17 @@ async fn download_kernel(
                 Phase::Done(extras) => extras,
                 Phase::Cancelled => {
                     reset(source, CoreStatus::Stopped);
-                    source.notify(ToastKind::Info, "已取消补齐额外文件，内核已下载");
+                    source.notify(
+                        ToastKind::Info,
+                        i18n::get("bclash.core.toast.extras_cancelled"),
+                    );
                     return actions.recv().await;
                 }
                 Phase::Failed(error) => {
                     reset(source, CoreStatus::Stopped);
                     source.notify(
                         ToastKind::Error,
-                        format!("内核已下载，但补齐额外文件失败：{error}"),
+                        i18n::format("bclash.core.toast.extras_failed", &[&error]),
                     );
                     return actions.recv().await;
                 }
@@ -307,7 +316,7 @@ async fn download_kernel(
             reset(source, CoreStatus::Stopped);
             source.notify(
                 ToastKind::Error,
-                format!("内核已下载，但补齐额外文件失败：{error}"),
+                i18n::format("bclash.core.toast.extras_failed", &[&error]),
             );
             return actions.recv().await;
         }
@@ -315,11 +324,17 @@ async fn download_kernel(
 
     reset(source, CoreStatus::Stopped);
     if extras.is_empty() {
-        source.notify(ToastKind::Success, "mihomo 内核已下载");
+        source.notify(
+            ToastKind::Success,
+            i18n::get("bclash.core.toast.downloaded"),
+        );
     } else {
         source.notify(
             ToastKind::Success,
-            format!("mihomo 内核已下载，额外文件已补齐：{}", extras.join("、")),
+            i18n::format(
+                "bclash.core.toast.downloaded_extras",
+                &[&extras.join(i18n::get("bclash.common.list_separator"))],
+            ),
         );
     }
     actions.recv().await
@@ -365,7 +380,7 @@ async fn start(
         source.update(|data| data.owns_instance = true);
     }
     init_config(&paths.config)
-        .map_err(|err| format!("无法初始化 config.yaml（{}）", err.kind()))?;
+        .map_err(|err| i18n::format("bclash.error.config_init", &[&err.kind()]))?;
     let mut config = Config::read(&paths.config)?;
     #[cfg(windows)]
     let store_fake_ip = config.stores_fake_ip();
@@ -376,12 +391,18 @@ async fn start(
         Ok(labels) if !labels.is_empty() => {
             source.notify(
                 ToastKind::Success,
-                format!("额外文件已补齐：{}", labels.join("、")),
+                i18n::format(
+                    "bclash.core.toast.extras_completed",
+                    &[&labels.join(i18n::get("bclash.common.list_separator"))],
+                ),
             );
         }
         Ok(_) => {}
         Err(error) => {
-            source.notify(ToastKind::Error, format!("补齐额外文件失败：{error}"));
+            source.notify(
+                ToastKind::Error,
+                i18n::format("bclash.core.toast.extras_failed_start", &[&error]),
+            );
         }
     }
     let mut controller = config.controller()?;
@@ -401,21 +422,19 @@ async fn start(
         store_fake_ip,
     )
     .await
-    .map_err(|err| format!("无法启动 mihomo（{}）", err.kind()))?;
+    .map_err(|err| i18n::format("bclash.error.mihomo_spawn", &[&err.kind()]))?;
     Ok((process, api))
 }
 
 fn verify_kernel(binary: &Path) -> Result<(), String> {
     match binary.metadata() {
         Ok(info) if info.is_file() && info.len() > 0 => Ok(()),
-        Ok(info) if info.is_file() => {
-            Err("mihomo 内核文件为空，请在「选项 / 内核」中重新下载".into())
-        }
-        Ok(_) => Err("内核路径已被占用，请检查数据目录中的 bin".into()),
+        Ok(info) if info.is_file() => Err(i18n::get("bclash.error.kernel_empty").to_owned()),
+        Ok(_) => Err(i18n::get("bclash.error.kernel_path_occupied").to_owned()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Err("未找到 mihomo 内核，请在「选项 / 内核」中手动下载".into())
+            Err(i18n::get("bclash.error.kernel_missing").to_owned())
         }
-        Err(error) => Err(format!("无法读取内核（{}）", error.kind())),
+        Err(error) => Err(i18n::format("bclash.error.kernel_read", &[&error.kind()])),
     }
 }
 

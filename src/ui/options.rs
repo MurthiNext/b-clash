@@ -7,7 +7,7 @@ use eframe::egui::{
 
 use crate::{
     core::{Action, Managed},
-    desktop,
+    desktop, i18n,
     model::{CoreStatus, Dashboard},
     settings::{Accent, CloseBehavior, GithubProxy, Preferences, Settings, Theme},
 };
@@ -41,11 +41,11 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
-            Self::General => "通用",
-            Self::Appearance => "外观",
-            Self::Window => "窗口",
-            Self::Core => "内核",
-            Self::Files => "文件",
+            Self::General => i18n::get("bclash.options.section.general"),
+            Self::Appearance => i18n::get("bclash.options.section.appearance"),
+            Self::Window => i18n::get("bclash.options.section.window"),
+            Self::Core => i18n::get("bclash.options.section.core"),
+            Self::Files => i18n::get("bclash.options.section.files"),
         }
     }
 
@@ -97,20 +97,20 @@ enum Entry {
 impl Entry {
     fn title(self) -> &'static str {
         match self {
-            Self::Autostart => "随系统启动",
-            Self::SilentStart => "静默启动",
-            Self::CloseBehavior => "关闭后行为",
-            Self::AutoElevate => "自提权至管理员",
-            Self::GithubProxy => "GitHub 代理加速",
-            Self::Accent => "主题色",
-            Self::Zoom => "界面缩放",
-            Self::Theme => "主题",
-            Self::RememberSize => "记住窗口大小",
-            Self::SystemFrame => "使用系统窗口边框",
-            Self::Core => "mihomo 内核",
-            Self::Config => "mihomo 配置文件",
-            Self::ConfigDirectory => "配置目录",
-            Self::WorkDirectory => "内核工作目录",
+            Self::Autostart => i18n::get("bclash.options.entry.autostart"),
+            Self::SilentStart => i18n::get("bclash.options.entry.silent_start"),
+            Self::CloseBehavior => i18n::get("bclash.options.entry.close_behavior"),
+            Self::AutoElevate => i18n::get("bclash.options.entry.auto_elevate"),
+            Self::GithubProxy => i18n::get("bclash.options.entry.github_proxy"),
+            Self::Accent => i18n::get("bclash.options.entry.accent"),
+            Self::Zoom => i18n::get("bclash.options.entry.zoom"),
+            Self::Theme => i18n::get("bclash.options.entry.theme"),
+            Self::RememberSize => i18n::get("bclash.options.entry.remember_size"),
+            Self::SystemFrame => i18n::get("bclash.options.entry.system_frame"),
+            Self::Core => i18n::get("bclash.options.entry.core"),
+            Self::Config => i18n::get("bclash.options.entry.config"),
+            Self::ConfigDirectory => i18n::get("bclash.options.entry.config_dir"),
+            Self::WorkDirectory => i18n::get("bclash.options.entry.work_dir"),
         }
     }
 
@@ -268,7 +268,7 @@ impl Options {
                     });
                     if *section == Section::General {
                         if !desktop::SUPPORTED {
-                            widgets::caption(ui, "这些选项目前仅支持 Windows", colors);
+                            widgets::caption(ui, i18n::get("bclash.options.windows_only"), colors);
                         }
                         if let Some(error) = &general.error {
                             ui.label(RichText::new(error).size(12.0).color(colors.red));
@@ -290,7 +290,13 @@ impl Options {
     fn rail(&mut self, ui: &mut Ui, colors: Palette, width: f32) {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 2.0;
-        let search = widgets::search(ui, colors, &mut self.query, "搜索选项", width);
+        let search = widgets::search(
+            ui,
+            colors,
+            &mut self.query,
+            i18n::get("bclash.options.search"),
+            width,
+        );
         if self.searching()
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -302,8 +308,8 @@ impl Options {
             .id_salt("settings-rail")
             .show(ui, |ui| {
                 for (caption, sections) in [
-                    ("应用选项", &Section::ALL[..3]),
-                    ("mihomo", &Section::ALL[3..]),
+                    (i18n::get("bclash.options.rail_app"), &Section::ALL[..3]),
+                    (i18n::get("bclash.options.rail_mihomo"), &Section::ALL[3..]),
                 ] {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -377,7 +383,7 @@ fn results(ui: &mut Ui, colors: Palette, query: &str) -> Option<(Section, Entry)
     if !found {
         colors.card(14).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("没有匹配的选项").color(colors.muted));
+            ui.label(RichText::new(i18n::get("bclash.options.no_matches")).color(colors.muted));
         });
     }
     result
@@ -422,7 +428,8 @@ fn render_row(
                 general.autostart = Some(match desktop::autostart_enabled() {
                     Ok(enabled) => enabled,
                     Err(error) => {
-                        general.error = Some(format!("无法读取系统启动项（{error}）"));
+                        general.error =
+                            Some(i18n::format("bclash.options.autostart_read", &[&error]));
                         false
                     }
                 });
@@ -436,7 +443,10 @@ fn render_row(
                         general.autostart = Some(enabled);
                         general.error = None;
                     }
-                    Err(error) => general.error = Some(format!("无法更新系统启动项（{error}）")),
+                    Err(error) => {
+                        general.error =
+                            Some(i18n::format("bclash.options.autostart_write", &[&error]))
+                    }
                 }
             }
             rect
@@ -581,18 +591,24 @@ fn accent_picker(ui: &mut Ui, colors: Palette, label: &str, accent: &mut Accent)
                 accent.0 = [color.r(), color.g(), color.b()];
             }
             ui.horizontal(|ui| {
-                if ui.button("复制色值").clicked() {
+                if ui.button(i18n::get("bclash.options.accent_copy")).clicked() {
                     ui.ctx().copy_text(String::from(*accent));
                 }
                 if ui
-                    .add_enabled(*accent != Accent::default(), Button::new("恢复默认"))
+                    .add_enabled(
+                        *accent != Accent::default(),
+                        Button::new(i18n::get("bclash.options.accent_reset")),
+                    )
                     .clicked()
                 {
                     *accent = Accent::default();
                 }
             });
         });
-    response.on_hover_text(format!("选择主题色 · {}", String::from(*accent)));
+    response.on_hover_text(i18n::format(
+        "bclash.options.accent_hint",
+        &[&String::from(*accent)],
+    ));
 }
 
 fn core_card(
@@ -627,9 +643,9 @@ fn core_card(
                     .is_ok_and(|info| info.is_file() && info.len() > 0);
                 let action = match data.core {
                     CoreStatus::Starting | CoreStatus::Running => {
-                        if ui.button("重启并加载配置").clicked() {
+                        if ui.button(i18n::get("bclash.core.restart")).clicked() {
                             Some(Action::Start)
-                        } else if ui.button("停止").clicked() {
+                        } else if ui.button(i18n::get("bclash.core.stop")).clicked() {
                             Some(Action::Stop)
                         } else {
                             None
@@ -638,9 +654,9 @@ fn core_card(
                     CoreStatus::Failed(_) | CoreStatus::Stopped => {
                         if installed {
                             let label = if matches!(data.core, CoreStatus::Stopped) {
-                                "启动"
+                                i18n::get("bclash.core.start")
                             } else {
-                                "重试"
+                                i18n::get("bclash.core.retry")
                             };
                             if ui
                                 .add(
@@ -650,15 +666,18 @@ fn core_card(
                                 .clicked()
                             {
                                 Some(Action::Start)
-                            } else if ui.button("重新下载内核").clicked() {
+                            } else if ui.button(i18n::get("bclash.core.redownload")).clicked() {
                                 Some(Action::Download)
                             } else {
                                 None
                             }
                         } else if ui
                             .add(
-                                Button::new(RichText::new("下载内核").color(colors.accent_text))
-                                    .fill(colors.selected),
+                                Button::new(
+                                    RichText::new(i18n::get("bclash.core.download"))
+                                        .color(colors.accent_text),
+                                )
+                                .fill(colors.selected),
                             )
                             .clicked()
                         {
@@ -669,17 +688,19 @@ fn core_card(
                     }
                     CoreStatus::Preparing
                     | CoreStatus::Downloading { .. }
-                    | CoreStatus::Extras { .. } => {
-                        ui.button("取消").clicked().then_some(Action::Stop)
-                    }
+                    | CoreStatus::Extras { .. } => ui
+                        .button(i18n::get("bclash.core.cancel"))
+                        .clicked()
+                        .then_some(Action::Stop),
                     CoreStatus::Stopping => None,
                 };
                 if let Some(action) = action {
-                    *error = (!managed.request(action)).then(|| "正在处理内核操作".into());
+                    *error = (!managed.request(action))
+                        .then(|| i18n::get("bclash.core.busy").to_owned());
                 }
                 if matches!(data.core, CoreStatus::Starting | CoreStatus::Running) {
-                    ui.add_enabled(false, Button::new("下载内核"))
-                        .on_disabled_hover_text("请先停止内核再下载");
+                    ui.add_enabled(false, Button::new(i18n::get("bclash.core.download")))
+                        .on_disabled_hover_text(i18n::get("bclash.core.download_hint"));
                 }
             });
         })
@@ -690,16 +711,19 @@ fn core_card(
 pub fn status(ui: &mut Ui, colors: Palette, data: &Dashboard) {
     let (label, tint) = match &data.core {
         CoreStatus::Starting | CoreStatus::Running if data.version.error.is_some() => {
-            ("控制器未连接", colors.orange)
+            (i18n::get("bclash.core.status.controller"), colors.orange)
         }
-        CoreStatus::Preparing => ("准备内核", colors.muted),
-        CoreStatus::Downloading { .. } => ("下载内核", colors.accent_text),
-        CoreStatus::Extras { .. } => ("补齐额外文件", colors.accent_text),
-        CoreStatus::Starting => ("启动内核", colors.accent_text),
-        CoreStatus::Stopping => ("正在停止", colors.muted),
-        CoreStatus::Stopped => ("内核已停止", colors.muted),
-        CoreStatus::Failed(_) => ("内核不可用", colors.red),
-        CoreStatus::Running => ("内核已连接", colors.green),
+        CoreStatus::Preparing => (i18n::get("bclash.core.status.preparing"), colors.muted),
+        CoreStatus::Downloading { .. } => (
+            i18n::get("bclash.core.status.downloading"),
+            colors.accent_text,
+        ),
+        CoreStatus::Extras { .. } => (i18n::get("bclash.core.status.extras"), colors.accent_text),
+        CoreStatus::Starting => (i18n::get("bclash.core.status.starting"), colors.accent_text),
+        CoreStatus::Stopping => (i18n::get("bclash.core.status.stopping"), colors.muted),
+        CoreStatus::Stopped => (i18n::get("bclash.core.status.stopped"), colors.muted),
+        CoreStatus::Failed(_) => (i18n::get("bclash.core.status.failed"), colors.red),
+        CoreStatus::Running => (i18n::get("bclash.core.status.running"), colors.green),
     };
     let hover = match &data.core {
         CoreStatus::Failed(error) => error,
@@ -740,22 +764,26 @@ pub fn welcome(ui: &mut Ui, colors: Palette, data: &Dashboard) -> bool {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
                 ui.painter().rect_filled(rect, 8.0, colors.selected);
                 icon.paint(ui, rect.center(), 16.0, colors.accent_text);
-                ui.label(RichText::new("mihomo 内核").size(15.0).strong());
+                ui.label(
+                    RichText::new(i18n::get("bclash.core.welcome_title"))
+                        .size(15.0)
+                        .strong(),
+                );
             });
             ui.add_space(4.0);
             stage(ui, colors, data);
             ui.add_space(4.0);
-            ui.button("查看内核").clicked()
+            ui.button(i18n::get("bclash.core.welcome_action")).clicked()
         })
         .inner
 }
 
 fn stage(ui: &mut Ui, colors: Palette, data: &Dashboard) {
     let hint = match &data.core {
-        CoreStatus::Preparing => "正在准备独立实例…",
+        CoreStatus::Preparing => i18n::get("bclash.core.stage.preparing"),
         CoreStatus::Downloading { received, total } => {
             if *total == 0 {
-                ui.label(RichText::new("正在查询 mihomo 官方发布…").color(colors.muted));
+                ui.label(RichText::new(i18n::get("bclash.core.stage.release")).color(colors.muted));
             } else {
                 let fraction = *received as f32 / *total as f32;
                 ui.add(
@@ -764,9 +792,9 @@ fn stage(ui: &mut Ui, colors: Palette, data: &Dashboard) {
                         .show_percentage(),
                 );
                 let text = if received == total {
-                    "正在校验并安装内核…"
+                    i18n::get("bclash.core.stage.verifying")
                 } else {
-                    "正在从 GitHub 下载内核…"
+                    i18n::get("bclash.core.stage.downloading")
                 };
                 ui.label(RichText::new(text).color(colors.muted));
             }
@@ -792,15 +820,18 @@ fn stage(ui: &mut Ui, colors: Palette, data: &Dashboard) {
                     .show_percentage(),
             );
             ui.label(
-                RichText::new(format!("正在补齐额外文件 {index}/{count} · {label}"))
-                    .color(colors.muted),
+                RichText::new(i18n::format(
+                    "bclash.core.stage.extras",
+                    &[index, count, label],
+                ))
+                .color(colors.muted),
             );
             return;
         }
-        CoreStatus::Starting => "正在等待 mihomo 控制器…",
-        CoreStatus::Running => "修改配置文件后，重启内核以应用配置。",
-        CoreStatus::Stopping => "正在停止独立实例…",
-        CoreStatus::Stopped => "独立实例已停止。",
+        CoreStatus::Starting => i18n::get("bclash.core.stage.waiting"),
+        CoreStatus::Running => i18n::get("bclash.core.stage.running"),
+        CoreStatus::Stopping => i18n::get("bclash.core.stage.stopping"),
+        CoreStatus::Stopped => i18n::get("bclash.core.stage.stopped"),
         CoreStatus::Failed(error) => {
             ui.label(RichText::new(error).color(colors.red));
             return;
@@ -814,7 +845,11 @@ fn stage(ui: &mut Ui, colors: Palette, data: &Dashboard) {
 }
 
 fn file_control(ui: &mut Ui, colors: Palette, path: &Path, edit: bool) -> bool {
-    let label = if edit { "编辑" } else { "打开" };
+    let label = if edit {
+        i18n::get("bclash.options.file_edit")
+    } else {
+        i18n::get("bclash.options.file_open")
+    };
     let icon = if edit { Icon::External } else { Icon::Folder };
     let mut text = egui::text::LayoutJob::default();
     text.append(
@@ -844,12 +879,13 @@ fn file_control(ui: &mut Ui, colors: Palette, path: &Path, edit: bool) -> bool {
 
 fn open_path(path: &Path, edit: bool) -> Result<(), String> {
     if !path.exists() {
-        return Err("路径尚未创建，请先初始化内核".into());
+        return Err(i18n::get("bclash.options.file_missing").to_owned());
     }
     if edit {
-        edit_config(path).map_err(|_| "无法打开系统编辑器".into())
+        edit_config(path).map_err(|_| i18n::get("bclash.options.file_edit_failed").to_owned())
     } else {
-        open::that_detached(path).map_err(|_| "无法打开内核工作目录".into())
+        open::that_detached(path)
+            .map_err(|_| i18n::get("bclash.options.file_open_failed").to_owned())
     }
 }
 

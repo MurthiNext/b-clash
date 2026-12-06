@@ -11,7 +11,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
-use crate::{client::Source, model::CoreStatus, settings::GithubProxy};
+use crate::{client::Source, i18n, model::CoreStatus, settings::GithubProxy};
 
 use super::net;
 
@@ -50,10 +50,10 @@ pub async fn download(binary: &Path, source: &Source, proxy: GithubProxy) -> Res
     if let Ok(info) = binary.metadata()
         && !info.is_file()
     {
-        return Err("内核路径已被占用，请检查数据目录中的 bin".into());
+        return Err(i18n::get("bclash.error.kernel_path_occupied").to_owned());
     }
     let parent = binary.parent().expect("Kernel has a parent directory");
-    let disk_error = |err: io::Error| format!("无法写入内核目录（{}）", err.kind());
+    let disk_error = |err: io::Error| i18n::format("bclash.error.kernel_dir_write", &[&err.kind()]);
     std::fs::create_dir_all(parent).map_err(disk_error)?;
     source.update(|data| {
         data.core = CoreStatus::Downloading {
@@ -76,31 +76,32 @@ pub async fn download(binary: &Path, source: &Source, proxy: GithubProxy) -> Res
             }
         }))
         .build()
-        .map_err(|_| "无法初始化下载连接".to_owned())?;
+        .map_err(|_| i18n::get("bclash.error.download_connect").to_owned())?;
     let release: Release = response(&client, LATEST)
         .await?
         .json()
         .await
-        .map_err(|_| "无法读取 mihomo 的正式发布信息".to_owned())?;
+        .map_err(|_| i18n::get("bclash.error.release_info").to_owned())?;
     let tag = &release.tag_name;
     if !tag.starts_with('v') || !tag[1..].bytes().all(|ch| ch.is_ascii_digit() || ch == b'.') {
-        return Err("无法识别 mihomo 的正式版本号".into());
+        return Err(i18n::get("bclash.error.release_version").to_owned());
     }
-    let name = asset_name(tag).ok_or("官方发布中没有适用于此平台的内核")?;
+    let name =
+        asset_name(tag).ok_or_else(|| i18n::get("bclash.error.release_platform").to_owned())?;
     let asset = release
         .assets
         .iter()
         .find(|asset| asset.name == name)
-        .ok_or("mihomo 正式发布中缺少适用于此平台的内核文件")?;
+        .ok_or_else(|| i18n::get("bclash.error.release_asset").to_owned())?;
     let expected = asset
         .digest
         .as_deref()
         .and_then(|digest| digest.strip_prefix("sha256:"))
         .filter(|digest| digest.len() == 64 && digest.bytes().all(|ch| ch.is_ascii_hexdigit()))
-        .ok_or("官方发布缺少此内核文件的 SHA-256 摘要")?;
+        .ok_or_else(|| i18n::get("bclash.error.release_digest").to_owned())?;
     let total = asset.size;
     if !(1..=MAX_ARCHIVE_BYTES).contains(&total) {
-        return Err("官方发布中的内核压缩包大小异常".into());
+        return Err(i18n::get("bclash.error.release_size").to_owned());
     }
     let mut download = response(
         &client,
@@ -115,11 +116,11 @@ pub async fn download(binary: &Path, source: &Source, proxy: GithubProxy) -> Res
     while let Some(chunk) = download
         .chunk()
         .await
-        .map_err(|_| "内核下载中断，请重试".to_owned())?
+        .map_err(|_| i18n::get("bclash.error.download_interrupted").to_owned())?
     {
         received += chunk.len() as u64;
         if received > total {
-            return Err("下载的内核文件超过官方发布大小".into());
+            return Err(i18n::get("bclash.error.download_oversize").to_owned());
         }
         archive.write_all(&chunk).map_err(disk_error)?;
         hash.update(chunk);
@@ -130,11 +131,12 @@ pub async fn download(binary: &Path, source: &Source, proxy: GithubProxy) -> Res
         }
     }
     if received != total || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected) {
-        return Err("内核下载未通过 SHA-256 校验，请重试".into());
+        return Err(i18n::get("bclash.error.download_checksum").to_owned());
     }
     archive.rewind().map_err(disk_error)?;
     let mut candidate = NamedTempFile::new_in(parent).map_err(disk_error)?;
-    unpack(archive, candidate.as_file_mut()).map_err(|_| "内核文件解包失败".to_owned())?;
+    unpack(archive, candidate.as_file_mut())
+        .map_err(|_| i18n::get("bclash.error.unpack").to_owned())?;
     #[cfg(unix)]
     {
         use std::{fs::Permissions, os::unix::fs::PermissionsExt};
@@ -166,17 +168,17 @@ fn github_download(url: &Url) -> bool {
 async fn response(client: &Client, url: &str) -> Result<reqwest::Response, String> {
     let response = client.get(url).send().await.map_err(|error| {
         if error.is_timeout() {
-            "连接 GitHub 超时，请重试".to_owned()
+            i18n::get("bclash.error.github_timeout").to_owned()
         } else {
-            "无法连接 GitHub 下载 mihomo".to_owned()
+            i18n::get("bclash.error.github_connect").to_owned()
         }
     })?;
     if response.status().is_success() {
         Ok(response)
     } else {
-        Err(format!(
-            "GitHub 下载失败（HTTP {}）",
-            response.status().as_u16()
+        Err(i18n::format(
+            "bclash.error.github_http",
+            &[&response.status().as_u16()],
         ))
     }
 }
