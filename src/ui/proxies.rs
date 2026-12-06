@@ -206,11 +206,14 @@ impl Proxies {
             });
         }
         header_row(ui, "member-title", 28.0, |ui| {
-            ui.label(theme::digits(
-                format!("已测可用 {available} / {}", all.len()),
-                13.0,
-                colors.muted,
-            ))
+            ui.add(
+                Label::new(theme::digits(
+                    format!("已测可用 {available} / {}", all.len()),
+                    13.0,
+                    colors.muted,
+                ))
+                .show_tooltip_when_elided(false),
+            )
             .on_hover_text("可用数仅统计已有成功测速结果的节点");
             if switching {
                 ui.spinner().on_hover_text("正在切换代理…");
@@ -225,7 +228,8 @@ impl Proxies {
                 ui.add(
                     Label::new(RichText::new(&self.group).size(19.0).strong())
                         .truncate()
-                        .selectable(false),
+                        .selectable(false)
+                        .show_tooltip_when_elided(false),
                 )
                 .on_hover_text(&self.group);
             });
@@ -244,7 +248,8 @@ impl Proxies {
                 ui.add(
                     Label::new(RichText::new(&current).size(12.0).color(colors.secondary))
                         .truncate()
-                        .selectable(false),
+                        .selectable(false)
+                        .show_tooltip_when_elided(false),
                 )
                 .on_hover_text(&current);
             });

@@ -714,8 +714,12 @@ pub fn status(ui: &mut Ui, colors: Palette, data: &Dashboard) {
         ui.add_space(7.0);
         let (dot, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
         ui.painter().circle_filled(dot.center(), 3.0, tint);
-        ui.add(Label::new(RichText::new(label).size(11.0).color(colors.muted)).truncate())
-            .on_hover_text(hover);
+        ui.add(
+            Label::new(RichText::new(label).size(11.0).color(colors.muted))
+                .truncate()
+                .show_tooltip_when_elided(false),
+        )
+        .on_hover_text(hover);
     });
 }
 
@@ -831,7 +835,8 @@ fn file_control(ui: &mut Ui, colors: Palette, path: &Path, edit: bool) -> bool {
                 .size(12.0)
                 .color(colors.muted),
         )
-        .truncate(),
+        .truncate()
+        .show_tooltip_when_elided(false),
     )
     .on_hover_text(display.as_ref());
     clicked

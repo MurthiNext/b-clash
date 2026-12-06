@@ -161,8 +161,13 @@ impl Pages {
                     };
                     cell(&mut row, &log.level.to_uppercase(), tint);
                     row.col(|ui| {
-                        ui.add(Label::new(&log.message).selectable(true).truncate())
-                            .on_hover_text(&log.message);
+                        ui.add(
+                            Label::new(&log.message)
+                                .selectable(true)
+                                .truncate()
+                                .show_tooltip_when_elided(false),
+                        )
+                        .on_hover_text(&log.message);
                     });
                 })
             });
@@ -477,7 +482,8 @@ fn clipped(ui: &mut Ui, text: &str, color: Color32) {
     ui.add(
         Label::new(RichText::new(display).size(13.0).color(color))
             .truncate()
-            .selectable(false),
+            .selectable(false)
+            .show_tooltip_when_elided(false),
     )
     .on_hover_text(display);
 }

@@ -732,7 +732,10 @@ fn title_bar(
         label.append(
             &Icon::Home.glyph().to_string(),
             0.0,
-            egui::TextFormat::simple(Icon::font(10.0), palette.text),
+            egui::TextFormat {
+                valign: Align::Center,
+                ..egui::TextFormat::simple(Icon::font(10.0), palette.text)
+            },
         );
         label.append(
             "返回主页",
