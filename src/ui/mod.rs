@@ -2,6 +2,7 @@ mod options;
 mod pages;
 mod proxies;
 mod proxy_icons;
+mod table;
 mod test_button;
 mod theme;
 mod widgets;

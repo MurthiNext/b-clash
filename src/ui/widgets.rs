@@ -168,6 +168,7 @@ pub fn list_item(
 }
 
 pub const CONTROL_HEIGHT: f32 = 28.0;
+pub const SEARCH_WIDTH: f32 = 205.0;
 
 pub fn search(
     ui: &mut Ui,

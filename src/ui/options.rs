@@ -295,7 +295,7 @@ impl Options {
             colors,
             &mut self.query,
             i18n::get("bclash.options.search"),
-            width,
+            widgets::SEARCH_WIDTH,
         );
         if self.searching()
             && !egui::Popup::is_any_open(ui.ctx())

@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, VecDeque};
 use eframe::egui::{
     self, Align, Button, Color32, Label, Layout, Pos2, RichText, Sense, Stroke, Ui, Vec2,
 };
-use egui_extras::{Column, TableBody, TableBuilder, TableRow};
 
 use crate::{
     i18n,
@@ -13,6 +12,7 @@ use crate::{
 
 use super::{
     proxies::Proxies,
+    table::{self, ROW_HEIGHT, TableColumn, cell},
     theme::{self, Palette},
     widgets,
 };
@@ -62,18 +62,14 @@ impl Pages {
             .collect();
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = widgets::CONTROL_HEIGHT;
-            widgets::caption(
-                ui,
-                &i18n::format("bclash.rules.count", &[&rules.rules.len()]),
-                colors,
-            );
+            ui.label(i18n::format("bclash.rules.count", &[&rules.rules.len()]));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 widgets::search(
                     ui,
                     colors,
                     &mut self.rule_search,
                     i18n::get("bclash.rules.search"),
-                    205.0,
+                    widgets::SEARCH_WIDTH,
                 );
             });
         });
@@ -82,25 +78,22 @@ impl Pages {
             return;
         }
         colors.card(10).show(ui, |ui| {
-            let width = ui.available_width();
-            let spacing = ui.spacing().item_spacing.x;
-            let policy = (width * 0.23).min(205.0);
-            let matched = (width - 42.0 - 120.0 - policy - 60.0 - spacing * 4.0).max(120.0);
-            table(
+            let policy = (ui.available_width() * 0.23).clamp(104.0, 205.0) as u32;
+            table::show(
                 ui,
                 "rules-v2",
                 widths,
                 &[
-                    (42.0, i18n::get("bclash.column.index")),
-                    (120.0, i18n::get("bclash.column.type")),
-                    (matched, i18n::get("bclash.column.match")),
-                    (policy, i18n::get("bclash.column.policy")),
-                    (0.0, i18n::get("bclash.column.hits")),
+                    TableColumn::new("bclash.column.index", 48),
+                    TableColumn::new("bclash.column.type", 112),
+                    TableColumn::new("bclash.column.match", 136).fill(),
+                    TableColumn::new("bclash.column.policy", policy),
+                    TableColumn::new("bclash.column.hits", 64),
                 ],
                 colors,
+                Sense::hover(),
                 |body| {
-                    body.rows(29.0, shown.len(), |mut row| {
-                        row.set_overline(true);
+                    body.rows(ROW_HEIGHT, shown.len(), |mut row| {
                         let (index, rule) = shown[row.index()];
                         let tint = if rule.extra.as_ref().is_some_and(|info| info.disabled) {
                             colors.muted
@@ -168,7 +161,7 @@ impl Pages {
                     colors,
                     &mut self.log_search,
                     i18n::get("bclash.logs.search"),
-                    205.0,
+                    widgets::SEARCH_WIDTH,
                 );
             });
         });
@@ -199,19 +192,19 @@ impl Pages {
             return;
         }
         colors.card(10).show(ui, |ui| {
-            table(
+            table::show(
                 ui,
                 "logs",
                 widths,
                 &[
-                    (65.0, i18n::get("bclash.column.time")),
-                    (67.0, i18n::get("bclash.column.level")),
-                    (0.0, i18n::get("bclash.column.content")),
+                    TableColumn::new("bclash.column.time", 72),
+                    TableColumn::new("bclash.column.level", 72),
+                    TableColumn::new("bclash.column.content", 200),
                 ],
                 colors,
+                Sense::hover(),
                 |body| {
-                    body.rows(27.0, shown.len(), |mut row| {
-                        row.set_overline(true);
+                    body.rows(ROW_HEIGHT, shown.len(), |mut row| {
                         let log = shown[row.index()];
                         cell(&mut row, &log.time, colors.muted);
                         let tint = match log.level() {
@@ -222,13 +215,7 @@ impl Pages {
                         };
                         cell(&mut row, &log.level.to_uppercase(), tint);
                         row.col(|ui| {
-                            ui.add(
-                                Label::new(&log.message)
-                                    .selectable(true)
-                                    .truncate()
-                                    .show_tooltip_when_elided(false),
-                            )
-                            .on_hover_text(&log.message);
+                            table::label(ui, &log.message, true).on_hover_text(&log.message);
                         });
                     });
                 },
@@ -300,7 +287,7 @@ impl Pages {
                     colors,
                     &mut self.connection_search,
                     i18n::get("bclash.connections.search"),
-                    205.0,
+                    widgets::SEARCH_WIDTH,
                 );
             });
         });
@@ -335,25 +322,23 @@ impl Pages {
         } else {
             colors.card(10).show(ui, |ui| {
                 let width = ui.available_width();
-                let spacing = ui.spacing().item_spacing.x;
-                let target = (width * 0.29).min(240.0);
-                let route = (width * 0.25).min(210.0);
-                let rule = (width - target - route - 144.0 - spacing * 4.0).max(120.0);
-                table(
+                let route = (width * 0.22).clamp(96.0, 210.0) as u32;
+                let rule = (width * 0.20).clamp(96.0, 180.0) as u32;
+                table::show(
                     ui,
                     "connections-v2",
                     widths,
                     &[
-                        (target, i18n::get("bclash.column.target")),
-                        (route, i18n::get("bclash.column.route")),
-                        (rule, i18n::get("bclash.column.rule")),
-                        (72.0, i18n::get("bclash.column.download")),
-                        (0.0, i18n::get("bclash.column.upload")),
+                        TableColumn::new("bclash.column.target", 126).fill(),
+                        TableColumn::new("bclash.column.route", route),
+                        TableColumn::new("bclash.column.rule", rule),
+                        TableColumn::new("bclash.column.download", 72),
+                        TableColumn::new("bclash.column.upload", 72),
                     ],
                     colors,
+                    Sense::click(),
                     |body| {
-                        body.rows(28.0, shown.len(), |mut row| {
-                            row.set_overline(true);
+                        body.rows(ROW_HEIGHT, shown.len(), |mut row| {
                             let connection = shown[row.index()];
                             cell(&mut row, &connection.metadata.destination(), colors.text);
                             cell(&mut row, &connection.route(), colors.accent_text);
@@ -428,7 +413,7 @@ impl Pages {
                     colors,
                     &mut self.traffic_search,
                     i18n::get("bclash.traffic.search"),
-                    176.0,
+                    widgets::SEARCH_WIDTH,
                 );
             });
         });
@@ -459,23 +444,21 @@ impl Pages {
 
         ui.push_id(self.traffic_group, |ui| {
             colors.card(10).show(ui, |ui| {
-                let size = (ui.available_width() * 0.16).min(104.0);
-                let count = (ui.available_width() * 0.12).min(74.0);
-                table(
+                table::show(
                     ui,
                     "traffic-history",
                     widths,
                     &[
-                        (size, i18n::get("bclash.column.name")),
-                        (size, i18n::get("bclash.column.upload")),
-                        (size, i18n::get("bclash.column.download")),
-                        (count, i18n::get("bclash.column.connections")),
-                        (0.0, i18n::get("bclash.column.traffic")),
+                        TableColumn::new("bclash.column.name", 136).fill(),
+                        TableColumn::new("bclash.column.upload", 88),
+                        TableColumn::new("bclash.column.download", 88),
+                        TableColumn::new("bclash.column.connections", 64),
+                        TableColumn::new("bclash.column.traffic", 88),
                     ],
                     colors,
+                    Sense::hover(),
                     |body| {
-                        body.rows(28.0, shown.len(), |mut row| {
-                            row.set_overline(true);
+                        body.rows(ROW_HEIGHT, shown.len(), |mut row| {
                             let (name, usage) = shown[row.index()];
                             cell(&mut row, name, colors.text);
                             cell(&mut row, &bytes(usage.upload), colors.green);
@@ -537,99 +520,6 @@ fn palette_column(
         ui.set_min_height((height - 22.0).max(0.0));
         add(ui);
     });
-}
-
-fn table(
-    ui: &mut Ui,
-    id: &'static str,
-    widths: &mut BTreeMap<String, Vec<u32>>,
-    columns: &[(f32, &str)],
-    colors: Palette,
-    add_body: impl FnOnce(TableBody<'_>),
-) {
-    const MIN_COLUMN_WIDTH: f32 = 40.0;
-    const MIN_LAST_WIDTH: f32 = 64.0;
-
-    let last = columns.len() - 1;
-    let spacing = ui.spacing().item_spacing.x;
-    let available = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0);
-    let budget =
-        (available - spacing * last as f32 - MIN_LAST_WIDTH).max(MIN_COLUMN_WIDTH * last as f32);
-    let saved = widths.get(id).filter(|saved| saved.len() == last);
-    let mut fixed: Vec<f32> = (0..last)
-        .map(|index| {
-            saved
-                .and_then(|saved| saved.get(index))
-                .map_or(columns[index].0, |width| *width as f32)
-        })
-        .collect();
-    let total: f32 = fixed.iter().sum();
-    let overflow = total > budget;
-    if overflow {
-        let scale = budget / total;
-        for width in &mut fixed {
-            *width = (*width * scale).max(MIN_COLUMN_WIDTH);
-        }
-    }
-    let total: f32 = fixed.iter().sum();
-    let caps: Vec<f32> = (0..last)
-        .map(|index| (budget - (total - fixed[index])).max(MIN_COLUMN_WIDTH))
-        .collect();
-    let body = TableBuilder::new(ui)
-        .id_salt(id)
-        .auto_shrink([false, false])
-        .min_scrolled_height(0.0)
-        .cell_layout(Layout::left_to_right(Align::Center))
-        .sense(if id == "connections-v2" {
-            Sense::click()
-        } else {
-            Sense::hover()
-        });
-    if overflow {
-        body.reset();
-    }
-    let body = (0..last).fold(body, |body, index| {
-        let width = fixed[index].min(caps[index]).max(MIN_COLUMN_WIDTH);
-        body.column(
-            Column::initial(width)
-                .resizable(true)
-                .clip(true)
-                .range(MIN_COLUMN_WIDTH..=caps[index]),
-        )
-    });
-    let body = body.column(Column::remainder().clip(true).resizable(false));
-    let table = body.header(26.0, |mut row| {
-        for (_, header) in columns {
-            row.col(|ui| widgets::caption(ui, header, colors));
-        }
-    });
-    table.body(|body| {
-        let current: Vec<u32> = body
-            .widths()
-            .iter()
-            .take(last)
-            .map(|width| width.round().max(1.0) as u32)
-            .collect();
-        if widths.get(id) != Some(&current) {
-            widths.insert(id.to_owned(), current);
-        }
-        add_body(body);
-    });
-}
-
-fn cell(row: &mut TableRow<'_, '_>, text: &str, color: Color32) {
-    row.col(|ui| clipped(ui, text, color));
-}
-
-fn clipped(ui: &mut Ui, text: &str, color: Color32) {
-    let display = if text.is_empty() { "—" } else { text };
-    ui.add(
-        Label::new(RichText::new(display).size(13.0).color(color))
-            .truncate()
-            .selectable(false)
-            .show_tooltip_when_elided(false),
-    )
-    .on_hover_text(display);
 }
 
 fn matches(query: &str, values: &[&str]) -> bool {

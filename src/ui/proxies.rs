@@ -254,13 +254,12 @@ impl Proxies {
             i18n::format("bclash.proxies.outbound", &[&route])
         };
         let search_changed = header_row(ui, "member-toolbar", 32.0, |ui| {
-            let width = (ui.available_width() * 0.35).clamp(120.0, 176.0);
             let changed = widgets::search(
                 ui,
                 colors,
                 &mut self.search,
                 i18n::get("bclash.proxies.search"),
-                width,
+                widgets::SEARCH_WIDTH,
             )
             .changed();
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
