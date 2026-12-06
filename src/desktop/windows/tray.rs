@@ -24,6 +24,8 @@ use windows_sys::{
     w,
 };
 
+use eframe::egui::ViewportCommand;
+
 use crate::i18n;
 
 const TRAY_MESSAGE: u32 = WM_APP + 1;
@@ -120,6 +122,7 @@ impl Tray {
         }
         self.state.hidden.set(true);
         unsafe { ShowWindow(self.state.icon.hWnd, SW_HIDE) };
+        self.state.sync_visible(false);
         true
     }
 
@@ -169,7 +172,17 @@ impl State {
             );
             SetForegroundWindow(hwnd);
         }
+        // 直接操作窗口句柄后必须同步 winit 的窗口状态，
+        // 否则后续 set_maximized 等操作会把窗口重新隐藏。
+        self.sync_visible(true);
+        self.ctx
+            .send_viewport_cmd(ViewportCommand::Minimized(false));
         self.ctx.request_repaint();
+    }
+
+    fn sync_visible(&self, visible: bool) {
+        self.ctx
+            .send_viewport_cmd(ViewportCommand::Visible(visible));
     }
 
     fn menu(&self) {
