@@ -1,22 +1,20 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::{
+    backend::{Command, Selection},
+    domain::{
+        BackendState, Catalog, ConfiguredGroup, GLOBAL_GROUP, Proxy, ProxyProviders, RoutingMode,
+    },
+    i18n,
+};
 use eframe::egui::{
     Align, Align2, Button, Color32, CursorIcon, FontId, Label, Layout, Pos2, Rect, Response,
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
     text::{LayoutJob, TextFormat},
 };
-use tokio::sync::mpsc;
-
-use crate::{
-    client::{Selection, TestRequest},
-    i18n,
-    model::{
-        Catalog, ConfiguredGroup, Dashboard, GLOBAL_GROUP, Proxy, ProxyProviders, RoutingMode,
-        TestProgress,
-    },
-};
 
 use super::{
+    BackendClient,
     pages::{empty, feed_error, notice, waiting},
     proxy_icons::ProxyIcons,
     test_button,
@@ -40,21 +38,17 @@ impl Proxies {
         &mut self,
         ui: &mut Ui,
         colors: Palette,
-        data: &mut Dashboard,
-        select: &mpsc::Sender<Selection>,
-        test: &mpsc::Sender<TestRequest>,
+        data: &BackendState,
+        backend: &dyn BackendClient,
         icons: &mut ProxyIcons,
     ) {
         feed_error(ui, colors, &data.proxies);
-        if let Some(Err(error)) = &data.switch_result {
+        if let Some(error) = &data.switch_error {
             notice(
                 ui,
                 colors,
                 &i18n::format("bclash.proxies.switch_failed", &[error]),
             );
-        }
-        if let Some(error) = &data.test_error {
-            notice(ui, colors, error);
         }
         let Some(catalog) = &data.proxies.value else {
             waiting(
@@ -161,27 +155,13 @@ impl Proxies {
             self.members(&mut member_ui, colors, &view, ready, data.switching, icons)
         };
 
-        if self.group != *displayed {
-            data.switch_result = None;
-        }
         if test_button::show(ui, colors, data.testing.as_ref(), content_right)
             && data.testing.is_none()
         {
-            if test.try_send(TestRequest).is_ok() {
-                data.test_error = None;
-                data.testing = Some(TestProgress::default());
-            } else {
-                data.test_error = Some(i18n::get("bclash.proxies.test_request_failed").into());
-            }
+            backend.send(Command::Test);
         }
-        let Some(selection) = selection else {
-            return;
-        };
-        if select.try_send(selection).is_ok() {
-            data.switching = true;
-            data.switch_result = None;
-        } else {
-            data.switch_result = Some(Err(i18n::get("bclash.proxies.request_failed").into()));
+        if let Some(selection) = selection {
+            backend.send(Command::Select(selection));
         }
     }
 

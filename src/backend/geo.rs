@@ -2,16 +2,17 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use reqwest::{Client, Url, redirect::Policy};
-use serde::Deserialize;
 use tempfile::NamedTempFile;
 
-use crate::{client::Source, config::Config, i18n, model::CoreStatus, settings::GithubProxy};
-
-use super::net;
+use super::{Context, config::Config, net};
+use crate::{
+    domain::{CoreStatus, GeoConfig, GeoFile, GeoFileStatus, GeoResources},
+    i18n,
+};
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -19,35 +20,6 @@ const GEOSITE: &[&str] = &["GeoSite.dat"];
 const GEOIP_DAT: &[&str] = &["GeoIP.dat"];
 const GEOIP_MMDB: &[&str] = &["geoip.metadb", "Country.mmdb", "geoip.db"];
 const ASN: &[&str] = &["ASN.mmdb"];
-
-#[derive(Deserialize)]
-#[cfg_attr(windows, derive(serde::Serialize))]
-#[serde(rename_all = "kebab-case")]
-pub struct GeoConfig {
-    pub geo_auto_update: Option<bool>,
-    pub geo_update_interval: Option<i64>,
-    geodata_mode: Option<bool>,
-}
-
-#[cfg_attr(windows, derive(serde::Serialize, Deserialize))]
-pub struct GeoResources {
-    pub config: GeoConfig,
-    pub files: Result<[GeoFile; 3], String>,
-}
-
-#[cfg_attr(windows, derive(serde::Serialize, Deserialize))]
-pub struct GeoFile {
-    pub label: String,
-    pub name: String,
-    pub status: GeoFileStatus,
-}
-
-#[cfg_attr(windows, derive(serde::Serialize, Deserialize))]
-pub enum GeoFileStatus {
-    Present(Option<SystemTime>),
-    Missing,
-    Unavailable,
-}
 
 pub fn resources(work: &Path, config: GeoConfig) -> GeoResources {
     let files = database_paths(work, config.geodata_mode.unwrap_or_default())
@@ -84,10 +56,9 @@ struct Database {
 pub async fn complete(
     work: &Path,
     config: &Config,
-    source: &Source,
-    proxy: GithubProxy,
+    context: &Context,
 ) -> Result<Vec<&'static str>, String> {
-    let Some(files) = plan(work, config, proxy) else {
+    let Some(files) = plan(work, config, context.github_proxy()) else {
         return Ok(Vec::new());
     };
     let client = Client::builder()
@@ -104,8 +75,8 @@ pub async fn complete(
         let index = position + 1;
         let label = file.label;
         let status = |received: u64, total: u64| {
-            source.update(|data| {
-                data.core = CoreStatus::Extras {
+            context.update(|state| {
+                state.core = CoreStatus::Extras {
                     label: label.to_owned(),
                     index,
                     count,
@@ -121,7 +92,11 @@ pub async fn complete(
     Ok(downloaded)
 }
 
-fn plan(work: &Path, config: &Config, proxy: GithubProxy) -> Option<Vec<Database>> {
+fn plan(
+    work: &Path,
+    config: &Config,
+    proxy: crate::settings::GithubProxy,
+) -> Option<Vec<Database>> {
     let [site, ip, asn] = database_paths(work, config.geodata_mode).ok()?;
     let urls = &config.geox_url;
     let ip_url = if config.geodata_mode {

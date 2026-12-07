@@ -1,0 +1,778 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures_util::{StreamExt, stream};
+use reqwest::{Method, StatusCode, header::AUTHORIZATION};
+use serde::{Deserialize, de::DeserializeOwned};
+use tokio::{sync::mpsc, task::JoinSet, time};
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{
+        Error as WsError, Message, client::IntoClientRequest, protocol::WebSocketConfig,
+    },
+};
+
+use super::{Command, Context, Selection, config::Controller, geo, traffic::TrafficRecorder};
+use crate::{
+    domain::{
+        BackendState, Catalog, Connections, CoreStatus, Feed, GLOBAL_GROUP, GeoConfig, LOG_LIMIT,
+        Log, LogLevel, NoticeKind, Proxy, ProxyProviders, ProxyProvidersResponse, RoutingMode,
+        TRAFFIC_SAMPLES, TestProgress, Traffic, Version,
+    },
+    i18n,
+};
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+const TEST_CONCURRENCY: usize = 12;
+const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+
+#[derive(Clone)]
+pub struct Api {
+    controller: Controller,
+    http: reqwest::Client,
+}
+
+impl Api {
+    pub fn new(controller: Controller) -> Result<Self, String> {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|_| i18n::get("bclash.error.controller_connect").to_owned())?;
+        Ok(Self { controller, http })
+    }
+
+    pub async fn observe(
+        &self,
+        context: &Context,
+        work: &Path,
+        commands: &mut mpsc::Receiver<Command>,
+        recorder: &Arc<Mutex<TrafficRecorder>>,
+    ) -> Option<Command> {
+        context.update(|state| {
+            state.endpoint = Some(self.controller.endpoint.to_string());
+            state.log_level = self.controller.log_level;
+        });
+        match self.wait_online(context, commands).await {
+            Online::Ready => {}
+            Online::Command(command) => return Some(command),
+            Online::Closed => return None,
+        }
+
+        let mut tasks = JoinSet::new();
+        {
+            let api = self.clone();
+            let context = context.clone();
+            tasks.spawn(async move {
+                api.poll(context, "version", 5, |state| &mut state.version)
+                    .await;
+            });
+        }
+        {
+            let api = self.clone();
+            let context = context.clone();
+            tasks.spawn(async move {
+                api.poll(context, "rules", 15, |state| &mut state.rules)
+                    .await;
+            });
+        }
+        {
+            let api = self.clone();
+            let context = context.clone();
+            tasks.spawn(async move {
+                api.poll(context, "providers/rules", 4, |state| {
+                    &mut state.rule_providers
+                })
+                .await;
+            });
+        }
+        {
+            let api = self.clone();
+            let context = context.clone();
+            tasks.spawn(async move { api.providers(context).await });
+        }
+        {
+            let api = self.clone();
+            let context = context.clone();
+            let recorder = Arc::clone(recorder);
+            tasks.spawn(async move { api.connections(context, recorder).await });
+        }
+        {
+            let api = self.clone();
+            let context = context.clone();
+            tasks.spawn(async move { api.proxies(context).await });
+        }
+        {
+            let api = self.clone();
+            let context = context.clone();
+            let work = work.to_owned();
+            tasks.spawn(async move { api.configs(context, work).await });
+        }
+        {
+            let api = self.clone();
+            let context = context.clone();
+            tasks.spawn(async move { api.stream(context, "traffic", TRAFFIC).await });
+        }
+        if self.controller.log_level.is_some() {
+            let api = self.clone();
+            let context = context.clone();
+            tasks.spawn(async move {
+                // 保留所有级别，由前端决定显示范围。
+                api.stream(context, "logs?level=debug&format=structured", LOGS)
+                    .await;
+            });
+        }
+
+        loop {
+            tokio::select! {
+                biased;
+                command = commands.recv() => {
+                    let Some(command) = command else {
+                        break;
+                    };
+                    match command {
+                        Command::Select(selection) => {
+                            let busy = context.state().switching;
+                            if !busy {
+                                context.update(|state| {
+                                    state.switching = true;
+                                    state.switch_error = None;
+                                });
+                                let api = self.clone();
+                                let context = context.clone();
+                                tasks.spawn(async move {
+                                    api.run_select(context, selection).await;
+                                });
+                            }
+                        }
+                        Command::SwitchMode(mode) => {
+                            let busy = context.state().changing_mode;
+                            if !busy {
+                                context.update(|state| {
+                                    state.changing_mode = true;
+                                    state.mode_error = None;
+                                });
+                                let api = self.clone();
+                                let context = context.clone();
+                                tasks.spawn(async move {
+                                    api.run_switch_mode(context, mode).await;
+                                });
+                            }
+                        }
+                        Command::Test => {
+                            let busy = context.state().testing.is_some();
+                            if !busy {
+                                context.update(|state| {
+                                    state.testing = Some(TestProgress::default());
+                                });
+                                let api = self.clone();
+                                let context = context.clone();
+                                tasks.spawn(async move { api.run_test(context).await });
+                            }
+                        }
+                        Command::ClearLogs => context.clear_logs(),
+                        Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
+                        control @ (Command::Start | Command::Stop | Command::Download) => {
+                            tasks.abort_all();
+                            return Some(control);
+                        }
+                    }
+                }
+                result = tasks.join_next(), if !tasks.is_empty() => {
+                    let _ = result;
+                }
+            }
+        }
+        tasks.abort_all();
+        None
+    }
+
+    async fn wait_online(
+        &self,
+        context: &Context,
+        commands: &mut mpsc::Receiver<Command>,
+    ) -> Online {
+        let started = time::Instant::now();
+        let mut retry = Box::pin(time::sleep(Duration::ZERO));
+        loop {
+            tokio::select! {
+                biased;
+                command = commands.recv() => {
+                    let Some(command) = command else {
+                        return Online::Closed;
+                    };
+                    match command {
+                        control @ (Command::Start | Command::Stop | Command::Download) => {
+                            return Online::Command(control);
+                        }
+                        Command::ClearLogs => context.clear_logs(),
+                        Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
+                        Command::Select(_) | Command::SwitchMode(_) | Command::Test => {}
+                    }
+                }
+                _ = &mut retry => {
+                    match self.get::<Version>("version").await {
+                        Ok(version) => {
+                            context.update(|state| {
+                                state.core = CoreStatus::Running;
+                                state.version.update(Ok(version));
+                            });
+                            return Online::Ready;
+                        }
+                        Err(error) => {
+                            let timed_out = started.elapsed() >= Duration::from_secs(4);
+                            if timed_out {
+                                context.update(|state| state.version.update(Err(error)));
+                            }
+                            retry = Box::pin(time::sleep(if timed_out {
+                                Duration::from_secs(2)
+                            } else {
+                                Duration::from_millis(250)
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn run_select(&self, context: Context, selection: Selection) {
+        let result = self.apply_selection(selection).await;
+        context.update(|state| {
+            state.switching = false;
+            state.switch_error = result.err();
+        });
+        let proxies = self.get("proxies").await;
+        context.update(|state| state.proxies.update(proxies));
+    }
+
+    async fn run_switch_mode(&self, context: Context, mode: RoutingMode) {
+        let result = self
+            .send(
+                self.request(Method::PATCH, self.configs_url())
+                    .json(&serde_json::json!({ "mode": mode })),
+            )
+            .await;
+        context.update(|state| {
+            state.changing_mode = false;
+            state.mode_error = result.err();
+            if state.mode_error.is_none() {
+                state.routing_mode.update(Ok(mode));
+            }
+        });
+    }
+
+    async fn run_test(&self, context: Context) {
+        self.test_all(&context).await;
+    }
+
+    async fn connections(&self, context: Context, recorder: Arc<Mutex<TrafficRecorder>>) {
+        loop {
+            let result = self.get::<Connections>("connections").await;
+            {
+                let mut recorder = recorder.lock().expect("Traffic recorder lock poisoned");
+                context.update(|state| {
+                    if let Ok(snapshot) = &result {
+                        let totals = state
+                            .traffic_history
+                            .value
+                            .get_or_insert_with(Default::default);
+                        recorder.record(snapshot, totals);
+                    }
+                    state.connections.update(result);
+                });
+            }
+            recorder
+                .lock()
+                .expect("Traffic recorder lock poisoned")
+                .save_if_due(&context);
+            time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    async fn providers(&self, context: Context) {
+        loop {
+            let result = self
+                .get::<ProxyProvidersResponse>("providers/proxies")
+                .await
+                .map(Into::into);
+            context.update(|state| state.proxy_providers.update(result));
+            time::sleep(Duration::from_secs(4)).await;
+        }
+    }
+
+    async fn poll<T: DeserializeOwned + Send + 'static>(
+        &self,
+        context: Context,
+        path: &'static str,
+        seconds: u64,
+        feed: fn(&mut BackendState) -> &mut Feed<T>,
+    ) {
+        loop {
+            let result = self.get(path).await;
+            context.update(|state| feed(state).update(result));
+            time::sleep(Duration::from_secs(seconds)).await;
+        }
+    }
+
+    async fn proxies(&self, context: Context) {
+        let mut refresh = time::interval(Duration::from_secs(4));
+        refresh.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        loop {
+            refresh.tick().await;
+            let result = self.get("proxies").await;
+            context.update(|state| state.proxies.update(result));
+        }
+    }
+
+    async fn configs(&self, context: Context, work: PathBuf) {
+        #[derive(Deserialize)]
+        struct Configs {
+            mode: RoutingMode,
+            #[serde(flatten)]
+            geo: GeoConfig,
+        }
+
+        let mut refresh = time::interval(Duration::from_secs(4));
+        refresh.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        loop {
+            refresh.tick().await;
+            match self.get::<Configs>("configs").await {
+                Ok(config) => {
+                    let geo = geo::resources(&work, config.geo);
+                    context.update(|state| {
+                        state.routing_mode.update(Ok(config.mode));
+                        state.geo.update(Ok(geo));
+                    });
+                }
+                Err(error) => context.update(|state| {
+                    state.routing_mode.update(Err(error.clone()));
+                    state.geo.update(Err(error));
+                }),
+            }
+        }
+    }
+
+    async fn apply_selection(&self, selection: Selection) -> Result<(), String> {
+        let group = selection.group().to_owned();
+        if matches!(group.as_str(), "" | "." | "..") {
+            return Err(i18n::get("bclash.error.group_name").to_owned());
+        }
+        let mut url = self.controller.endpoint.clone();
+        url.path_segments_mut()
+            .expect("Controller URL is hierarchical")
+            .extend(["proxies", &group]);
+        let request = match selection {
+            Selection::Choose { member, .. } => self
+                .request(Method::PUT, url)
+                .timeout(Duration::from_secs(8))
+                .json(&serde_json::json!({ "name": member })),
+            Selection::Automatic { .. } => self.request(Method::DELETE, url),
+        };
+        self.send(request).await.map(|_| ())
+    }
+
+    async fn test_all(&self, context: &Context) {
+        let catalog = match self.get::<Catalog>("proxies").await {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                context.update(|state| state.testing = None);
+                context.notify(
+                    NoticeKind::Error,
+                    i18n::format("bclash.test.failed", &[&error]),
+                );
+                return;
+            }
+        };
+        let providers = match self
+            .get::<ProxyProvidersResponse>("providers/proxies")
+            .await
+        {
+            Ok(providers) => providers.into(),
+            Err(error) => {
+                context.update(|state| state.testing = None);
+                context.notify(
+                    NoticeKind::Error,
+                    i18n::format("bclash.test.failed", &[&error]),
+                );
+                return;
+            }
+        };
+        let targets = test_targets(&catalog, &providers);
+        if targets.is_empty() {
+            context.update(|state| state.testing = None);
+            context.notify(NoticeKind::Info, i18n::get("bclash.test.no_targets"));
+            return;
+        }
+        let total = targets.len();
+        let current: HashSet<String> = targets.keys().cloned().collect();
+        context.update(|state| {
+            state.testing = Some(TestProgress {
+                total,
+                ..TestProgress::default()
+            });
+        });
+
+        let mut available = 0;
+        let mut results = stream::iter(targets.into_iter().map(|(name, target)| async move {
+            let delay = self.delay(&name, &target).await.unwrap_or(0);
+            (name, delay)
+        }))
+        .buffer_unordered(TEST_CONCURRENCY);
+        while let Some((name, delay)) = results.next().await {
+            let ok = delay > 0;
+            available += usize::from(ok);
+            context.update(|state| {
+                state.tested.insert(name, delay);
+                if let Some(testing) = &mut state.testing {
+                    testing.done += 1;
+                    testing.available += usize::from(ok);
+                }
+            });
+        }
+
+        let proxies = self.get::<Catalog>("proxies").await;
+        let providers = self
+            .get::<ProxyProvidersResponse>("providers/proxies")
+            .await
+            .map(Into::into);
+        context.update(|state| {
+            state.testing = None;
+            state.tested.retain(|name, _| current.contains(name));
+            state.proxies.update(proxies);
+            state.proxy_providers.update(providers);
+        });
+        context.notify(
+            NoticeKind::Info,
+            i18n::format("bclash.test.completed", &[&available, &total]),
+        );
+    }
+
+    async fn delay(&self, name: &str, target: &TestTarget) -> Result<u16, String> {
+        #[derive(Deserialize)]
+        struct Delay {
+            delay: u16,
+        }
+
+        let mut endpoint = self.controller.endpoint.clone();
+        {
+            let mut segments = endpoint
+                .path_segments_mut()
+                .expect("Controller URL is hierarchical");
+            if let Some(provider) = &target.provider {
+                segments.extend(["providers", "proxies", provider, name, "healthcheck"]);
+            } else {
+                segments.extend(["proxies", name, "delay"]);
+            }
+        }
+        endpoint
+            .query_pairs_mut()
+            .append_pair("timeout", &TEST_TIMEOUT.as_millis().to_string())
+            .append_pair("url", &target.url);
+        let response = self
+            .send(
+                self.request(Method::GET, endpoint)
+                    .timeout(TEST_TIMEOUT + Duration::from_secs(2)),
+            )
+            .await?;
+        response
+            .json::<Delay>()
+            .await
+            .map(|body| body.delay)
+            .map_err(|err| {
+                if err.is_decode() {
+                    i18n::get("bclash.test.decode").to_owned()
+                } else {
+                    http_error(err)
+                }
+            })
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        let url = self
+            .controller
+            .endpoint
+            .join(path)
+            .expect("API path is valid");
+        let response = self.send(self.request(Method::GET, url)).await?;
+        response.json().await.map_err(|err| {
+            if err.is_decode() {
+                i18n::get("bclash.error.controller_decode").to_owned()
+            } else {
+                http_error(err)
+            }
+        })
+    }
+
+    fn request(&self, method: Method, url: reqwest::Url) -> reqwest::RequestBuilder {
+        let request = self.http.request(method, url);
+        match &self.controller.authorization {
+            Some(auth) => request.header(AUTHORIZATION, auth.clone()),
+            None => request,
+        }
+    }
+
+    fn configs_url(&self) -> reqwest::Url {
+        self.controller
+            .endpoint
+            .join("configs")
+            .expect("API path is valid")
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+        let response = request.send().await.map_err(http_error)?;
+        if !response.status().is_success() {
+            return Err(status_error(response.status()));
+        }
+        Ok(response)
+    }
+
+    async fn stream<T: DeserializeOwned + Send + 'static>(
+        &self,
+        context: Context,
+        path: &'static str,
+        stream: Stream<T>,
+    ) {
+        loop {
+            let error = self.read_stream(&context, path, &stream).await;
+            context.update(|state| (stream.failed)(state, error));
+            time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+
+    async fn read_stream<T: DeserializeOwned>(
+        &self,
+        context: &Context,
+        path: &str,
+        stream: &Stream<T>,
+    ) -> String {
+        let mut url = self
+            .controller
+            .endpoint
+            .join(path)
+            .expect("API path is valid");
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme).expect("WebSocket scheme is valid");
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .expect("WebSocket URL is valid");
+        if let Some(auth) = &self.controller.authorization {
+            request.headers_mut().insert(AUTHORIZATION, auth.clone());
+        }
+        let config = WebSocketConfig::default()
+            .max_frame_size(Some(128 * 1024))
+            .max_message_size(Some(128 * 1024));
+        let mut socket = match time::timeout(
+            Duration::from_secs(5),
+            connect_async_with_config(request, Some(config), false),
+        )
+        .await
+        {
+            Ok(Ok((socket, _))) => socket,
+            Ok(Err(WsError::Http(response))) => return status_error(response.status()),
+            Ok(Err(WsError::Tls(_))) => return i18n::get("bclash.error.ws_tls").to_owned(),
+            Ok(Err(_)) => return i18n::get("bclash.error.ws_connect").to_owned(),
+            Err(_) => return i18n::get("bclash.error.ws_timeout").to_owned(),
+        };
+        context.update(stream.opened);
+        loop {
+            let message = if let Some(idle_timeout) = stream.idle_timeout {
+                match time::timeout(idle_timeout, socket.next()).await {
+                    Ok(message) => message,
+                    Err(_) => return i18n::get("bclash.error.ws_idle").to_owned(),
+                }
+            } else {
+                socket.next().await
+            };
+            let bytes = match message {
+                Some(Ok(Message::Text(text))) => text.into(),
+                Some(Ok(Message::Binary(bytes))) => bytes,
+                Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                    return i18n::get("bclash.error.ws_closed").to_owned();
+                }
+                _ => continue,
+            };
+            match serde_json::from_slice::<T>(&bytes) {
+                Ok(value) => context.update(|state| (stream.received)(state, value)),
+                Err(_) => return i18n::get("bclash.error.ws_decode").to_owned(),
+            }
+        }
+    }
+}
+
+enum Online {
+    Ready,
+    Command(Command),
+    Closed,
+}
+
+struct TestTarget {
+    url: String,
+    provider: Option<String>,
+}
+
+fn test_targets(catalog: &Catalog, providers: &ProxyProviders) -> BTreeMap<String, TestTarget> {
+    let mut targets = BTreeMap::new();
+    let mut visited = HashSet::new();
+    let mut groups: Vec<_> = catalog
+        .proxies
+        .iter()
+        .filter(|(_, proxy)| proxy.all.is_some())
+        .collect();
+    groups.sort_by_key(|(name, _)| name.as_str() == GLOBAL_GROUP);
+    for (name, group) in groups {
+        if visited.insert(name.clone()) {
+            collect_group(
+                group,
+                group.test_url.trim(),
+                catalog,
+                providers,
+                &mut visited,
+                &mut targets,
+            );
+        }
+    }
+    targets
+}
+
+fn collect_group(
+    group: &Proxy,
+    inherited_url: &str,
+    catalog: &Catalog,
+    providers: &ProxyProviders,
+    visited: &mut HashSet<String>,
+    targets: &mut BTreeMap<String, TestTarget>,
+) {
+    let group_url = if group.test_url.trim().is_empty() {
+        inherited_url
+    } else {
+        group.test_url.trim()
+    };
+    for name in group.all.as_deref().unwrap_or_default() {
+        let local = catalog.proxies.get(name);
+        let proxy = local.or_else(|| providers.get(name));
+        if let Some(nested) = proxy.filter(|proxy| proxy.all.is_some()) {
+            if visited.insert(name.clone()) {
+                collect_group(nested, group_url, catalog, providers, visited, targets);
+            }
+            continue;
+        }
+        if proxy.is_some_and(|proxy| is_builtin(proxy) || is_group_kind(proxy)) {
+            continue;
+        }
+        let provider = if local.is_some() {
+            None
+        } else {
+            providers.provider(name).map(str::to_owned)
+        };
+        let url = proxy
+            .map(|proxy| proxy.test_url.trim())
+            .filter(|url| !url.is_empty())
+            .or_else(|| {
+                provider
+                    .as_deref()
+                    .and_then(|_| providers.test_url(name))
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+            })
+            .or_else(|| (!group_url.is_empty()).then_some(group_url))
+            .unwrap_or(DEFAULT_TEST_URL);
+        targets.entry(name.clone()).or_insert_with(|| TestTarget {
+            url: url.to_owned(),
+            provider,
+        });
+    }
+}
+
+fn is_builtin(proxy: &Proxy) -> bool {
+    matches!(
+        proxy.kind.as_str(),
+        "Direct" | "Reject" | "RejectDrop" | "Pass" | "PassRule" | "Dns" | "Compatible"
+    )
+}
+
+fn is_group_kind(proxy: &Proxy) -> bool {
+    matches!(
+        proxy.kind.as_str(),
+        "Selector" | "URLTest" | "Fallback" | "LoadBalance" | "Relay"
+    )
+}
+
+fn http_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        i18n::get("bclash.error.controller_timeout").to_owned()
+    } else if error.is_connect() {
+        i18n::get("bclash.error.controller_unreachable").to_owned()
+    } else {
+        i18n::get("bclash.error.controller_request").to_owned()
+    }
+}
+
+fn status_error(status: StatusCode) -> String {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            i18n::get("bclash.error.controller_denied").to_owned()
+        }
+        _ => i18n::format("bclash.error.controller_http", &[&status.as_u16()]),
+    }
+}
+
+struct Stream<T> {
+    idle_timeout: Option<Duration>,
+    opened: fn(&mut BackendState),
+    received: fn(&mut BackendState, T),
+    failed: fn(&mut BackendState, String),
+}
+
+const TRAFFIC: Stream<Traffic> = Stream {
+    idle_timeout: Some(Duration::from_secs(7)),
+    opened: |state| state.traffic.update(Ok(Default::default())),
+    received: |state, sample| {
+        let history = state.traffic.value.get_or_insert_with(Default::default);
+        if history.len() >= TRAFFIC_SAMPLES {
+            history.pop_front();
+        }
+        history.push_back(sample);
+    },
+    failed: |state, error| {
+        state.traffic.value = None;
+        state.traffic.error = Some(error);
+    },
+};
+
+const LOGS: Stream<Log> = Stream {
+    idle_timeout: None,
+    opened: |state| {
+        state.logs.error = None;
+        state.logs.value.get_or_insert_with(Default::default);
+    },
+    received: |state, log| {
+        let incoming = log.level().unwrap_or(LogLevel::Debug);
+        let history = state.logs.value.get_or_insert_with(Default::default);
+        if history.len() >= LOG_LIMIT {
+            let lowest = history
+                .iter()
+                .map(|entry| entry.level().unwrap_or(LogLevel::Debug))
+                .min()
+                .unwrap_or(LogLevel::Debug);
+            if incoming < lowest {
+                return;
+            }
+            if let Some(index) = history
+                .iter()
+                .rposition(|entry| entry.level().unwrap_or(LogLevel::Debug) == lowest)
+            {
+                history.remove(index);
+            }
+        }
+        history.push_front(log);
+    },
+    failed: |state, error| state.logs.error = Some(error),
+};

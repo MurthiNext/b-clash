@@ -1,46 +1,18 @@
 use std::{
-    collections::{BTreeMap, HashMap, hash_map::Entry},
+    collections::{HashMap, hash_map::Entry},
     fs::File,
     io::{self, BufReader, BufWriter, Write},
     path::PathBuf,
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
-
-use crate::{client::Source, i18n, model::Connections};
+use super::Context;
+use crate::{
+    domain::{Connections, TrafficTotals, Usage},
+    i18n,
+};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(15);
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct TrafficTotals {
-    pub processes: BTreeMap<String, Usage>,
-    pub hosts: BTreeMap<String, Usage>,
-    pub outbounds: BTreeMap<String, Usage>,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Usage {
-    pub upload: u64,
-    pub download: u64,
-    pub connections: u64,
-}
-
-impl Usage {
-    pub fn total(self) -> u64 {
-        self.upload.saturating_add(self.download)
-    }
-
-    fn add_to(self, totals: &mut BTreeMap<String, Self>, name: &str) {
-        if let Some(total) = totals.get_mut(name) {
-            total.upload = total.upload.saturating_add(self.upload);
-            total.download = total.download.saturating_add(self.download);
-            total.connections = total.connections.saturating_add(self.connections);
-        } else {
-            totals.insert(name.to_owned(), self);
-        }
-    }
-}
 
 #[derive(Default)]
 struct SeenConnection {
@@ -68,7 +40,7 @@ impl TrafficRecorder {
         }
     }
 
-    pub fn load(&mut self, source: &Source, owns_instance: bool) {
+    pub fn load(&mut self, context: &Context, owns_instance: bool) {
         let result = match File::open(&self.path) {
             Ok(file) => serde_json::from_reader(BufReader::new(file))
                 .map_err(|_| i18n::get("bclash.error.traffic_parse").to_owned()),
@@ -77,11 +49,11 @@ impl TrafficRecorder {
         };
         self.writable = owns_instance && result.is_ok();
         self.last_save = Instant::now();
-        source.update(|data| match result {
-            Ok(totals) => data.traffic_history.update(Ok(totals)),
+        context.update(|state| match result {
+            Ok(totals) => state.traffic_history.update(Ok(totals)),
             Err(error) => {
-                data.traffic_history.value = Some(TrafficTotals::default());
-                data.traffic_history.error =
+                state.traffic_history.value = Some(TrafficTotals::default());
+                state.traffic_history.error =
                     Some(i18n::format("bclash.traffic.memory_only", &[&error]));
             }
         });
@@ -116,26 +88,24 @@ impl TrafficRecorder {
             .retain(|_, sample| std::mem::take(&mut sample.present));
     }
 
-    pub fn save_if_due(&mut self, source: &Source) {
+    pub fn save_if_due(&mut self, context: &Context) {
         if self.last_save.elapsed() >= SAVE_INTERVAL {
-            self.save(source);
+            self.save(context);
         }
     }
 
-    pub fn finish_session(&mut self, source: &Source) {
-        self.save(source);
+    pub fn finish_session(&mut self, context: &Context) {
+        self.save(context);
         self.active.clear();
     }
 
-    fn save(&mut self, source: &Source) {
+    fn save(&mut self, context: &Context) {
         if !self.writable || !self.dirty {
             return;
         }
         self.last_save = Instant::now();
-        let totals = source
-            .dashboard
-            .lock()
-            .expect("Dashboard lock poisoned")
+        let totals = context
+            .state()
             .traffic_history
             .value
             .clone()
@@ -145,7 +115,7 @@ impl TrafficRecorder {
             .err()
             .map(|error| i18n::format("bclash.error.traffic_save", &[&error.kind()]));
         self.dirty = error.is_some();
-        source.update(|data| data.traffic_history.error = error);
+        context.update(|state| state.traffic_history.error = error);
     }
 
     fn write(&self, totals: &TrafficTotals) -> io::Result<()> {

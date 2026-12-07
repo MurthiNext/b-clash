@@ -1,3 +1,4 @@
+mod backend;
 mod options;
 mod pages;
 mod proxies;
@@ -6,13 +7,10 @@ mod resources;
 mod table;
 mod test_button;
 mod theme;
+mod toasts;
 mod widgets;
 
-use std::{
-    error::Error,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{error::Error, sync::Arc};
 
 use eframe::egui::{
     self, Align, Button, ColorImage, CursorIcon, Frame, IconData, Label, Layout, Margin, Rect,
@@ -21,31 +19,24 @@ use eframe::egui::{
 };
 
 use crate::{
-    core::Managed,
-    desktop, i18n,
-    model::{CoreStatus, Dashboard, RoutingMode, ToastKind},
+    backend::Command,
+    desktop,
+    domain::{BackendState, CoreStatus, NoticeKind, RoutingMode},
+    i18n,
     settings::{CloseBehavior, Preferences},
 };
 
+pub use self::backend::{BackendClient, LocalBackend};
 use options::Options;
 use pages::Pages;
 use proxy_icons::ProxyIcons;
 use theme::Palette;
+use toasts::Toasts;
 use widgets::{Icon, Transition, WindowControl};
 
 const TITLE_HEIGHT: f32 = 44.0;
 const PAGE_MARGIN_BOTTOM: f32 = 14.0;
-const TOAST_ENTER: Duration = Duration::from_millis(380);
-const TOAST_EXIT: Duration = Duration::from_millis(320);
-const TOAST_HEIGHT: f32 = 36.0;
-const TOAST_STEP: f32 = 45.0;
 const TOAST_BOTTOM: f32 = 33.0;
-const TOAST_RIGHT: f32 = 9.0;
-const TOAST_RADIUS: f32 = 7.5;
-const TOAST_PADDING: f32 = 60.0;
-const TOAST_TEXT_X: f32 = 42.0;
-const TOAST_ICON_X: f32 = 22.5;
-const TOAST_TEXT_SIZE: f32 = 15.75;
 
 #[derive(Clone, Copy)]
 struct WindowFrame {
@@ -65,7 +56,7 @@ impl WindowFrame {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
-pub(crate) enum Page {
+pub enum Page {
     #[default]
     Proxies,
     Rules,
@@ -118,7 +109,7 @@ pub struct WindowState {
     return_page: Page,
     pages: Pages,
     options: Options,
-    revision: u64,
+    session: u64,
     restored_size: Option<[f32; 2]>,
     restored_position: Option<[f32; 2]>,
     maximized: Option<bool>,
@@ -129,7 +120,7 @@ pub struct WindowState {
 impl WindowState {
     pub fn show(
         &mut self,
-        managed: &Managed,
+        backend: &dyn BackendClient,
         preferences: &mut Preferences,
         host: Option<&desktop::WindowHost>,
         startup_error: Option<String>,
@@ -159,7 +150,7 @@ impl WindowState {
             Box::new(|cc| {
                 Ok(Box::new(App::new(
                     cc,
-                    managed,
+                    backend,
                     preferences,
                     self,
                     host,
@@ -173,7 +164,7 @@ impl WindowState {
 }
 
 struct App<'a> {
-    managed: &'a Managed,
+    backend: &'a dyn BackendClient,
     preferences: &'a mut Preferences,
     state: &'a mut WindowState,
     host: Option<&'a desktop::WindowHost>,
@@ -182,6 +173,7 @@ struct App<'a> {
     logo: TextureHandle,
     transition: Transition,
     proxy_icons: ProxyIcons,
+    toasts: Toasts,
     exiting: bool,
     palette: Palette,
     window_minimum: Option<(f32, Vec2)>,
@@ -191,7 +183,7 @@ struct App<'a> {
 impl<'a> App<'a> {
     fn new(
         cc: &eframe::CreationContext<'_>,
-        managed: &'a Managed,
+        backend: &'a dyn BackendClient,
         preferences: &'a mut Preferences,
         state: &'a mut WindowState,
         host: Option<&'a desktop::WindowHost>,
@@ -225,19 +217,18 @@ impl<'a> App<'a> {
             ),
             TextureOptions::LINEAR,
         );
-        let repaint = managed.attach_window(&cc.egui_ctx);
+        let repaint = backend.attach(&cc.egui_ctx);
+        let paths = backend.paths();
         let proxy_icons = ProxyIcons::new(
-            managed
-                .paths
+            paths
                 .config
                 .parent()
-                .unwrap_or(&managed.paths.config_dir)
+                .unwrap_or(&paths.config_dir)
                 .to_owned(),
-            managed.runtime_handle().clone(),
             Arc::downgrade(&repaint),
         );
         Self {
-            managed,
+            backend,
             preferences,
             state,
             host,
@@ -246,6 +237,7 @@ impl<'a> App<'a> {
             logo,
             transition: Transition::default(),
             proxy_icons,
+            toasts: Toasts::default(),
             exiting: false,
             palette,
             window_minimum: None,
@@ -273,7 +265,7 @@ impl<'a> App<'a> {
         &mut self,
         ctx: &egui::Context,
         palette: Palette,
-        data: &mut Dashboard,
+        data: &BackendState,
         frame: WindowFrame,
     ) -> Rect {
         let width = (ctx.viewport_rect().width() * 0.32).clamp(120.0, 188.0);
@@ -318,7 +310,7 @@ impl<'a> App<'a> {
                     ui.add_space(7.0);
                     ui.separator();
                     ui.add_space(5.0);
-                    routing_mode_control(ui, palette, data, &self.managed.mode);
+                    routing_mode_control(ui, palette, data, self.backend, &mut self.toasts);
                     ui.add_space(7.0);
                     options::status(ui, palette, data);
                     ui.add_space(8.0);
@@ -353,7 +345,7 @@ impl<'a> App<'a> {
         &mut self,
         ui: &mut egui::Ui,
         palette: Palette,
-        data: &mut Dashboard,
+        data: &BackendState,
         frame: WindowFrame,
     ) -> Rect {
         palette.paint_panel(ui, ui.max_rect());
@@ -391,7 +383,7 @@ impl<'a> App<'a> {
                                 ui,
                                 palette,
                                 data,
-                                self.managed,
+                                self.backend,
                                 self.preferences,
                             );
                             return;
@@ -419,8 +411,7 @@ impl<'a> App<'a> {
                                 ui,
                                 palette,
                                 data,
-                                &self.managed.select,
-                                &self.managed.test,
+                                self.backend,
                                 &mut self.proxy_icons,
                             ),
                             Page::Rules => self.state.pages.rules(
@@ -435,6 +426,7 @@ impl<'a> App<'a> {
                                 palette,
                                 data,
                                 &mut self.preferences.values.table_widths,
+                                self.backend,
                             ),
                             Page::Connections => self.state.pages.connections(
                                 ui,
@@ -459,7 +451,7 @@ impl<'a> App<'a> {
             self.preferences.values.auto_elevate = false;
             return;
         }
-        match desktop::request_elevation(&self.managed.paths.work) {
+        match desktop::request_elevation(&self.backend.paths().work) {
             Ok(()) => {
                 self.exiting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -515,52 +507,38 @@ impl eframe::App for App<'_> {
         if frame.custom && !frame.native_hit_test {
             window_resize(ctx, maximized);
         }
-        let dashboard = self.managed.dashboard.clone();
+
+        let data = self.backend.state();
+        self.toasts.extend(self.backend.take_notices());
+        if self.state.session != data.session {
+            self.state.session = data.session;
+            self.state.pages.reset_session();
+            self.proxy_icons.clear();
+        }
+        self.owns_instance = data.owns_instance;
         let drag_regions = {
-            let mut data = dashboard.lock().expect("Dashboard lock poisoned");
-            let previous_filter = data.log_filter;
-            let had_logs = data
-                .logs
-                .value
-                .as_ref()
-                .is_some_and(|logs| !logs.is_empty());
-            let had_switch_error = matches!(data.switch_result, Some(Err(_)));
-            self.owns_instance = data.owns_instance;
-            if self.state.revision != data.revision {
-                self.state.revision = data.revision;
-                self.state.pages.reset_session();
-                self.proxy_icons.clear();
-            }
-            let sidebar_caption = self.sidebar(ctx, palette, &mut data, frame);
+            let sidebar_caption = self.sidebar(ctx, palette, &data, frame);
             let title_caption = egui::CentralPanel::default()
                 .frame(Frame::new().fill(palette.sidebar))
-                .show(ctx, |ui| self.workspace(ui, palette, &mut data, frame))
+                .show(ctx, |ui| self.workspace(ui, palette, &data, frame))
                 .inner;
-            let toast_bottom = if self.state.page == Page::Proxies
-                && matches!(data.core, CoreStatus::Running)
-                && data.proxies.value.is_some()
-            {
-                test_button::TOAST_CLEARANCE
-            } else {
-                TOAST_BOTTOM
-            };
-            show_toasts(ctx, &mut data, toast_bottom);
-            if let Some(host) = self.host {
-                if previous_filter != data.log_filter {
-                    host.filter(data.log_filter);
-                }
-                if had_logs && data.logs.value.as_ref().is_some_and(|logs| logs.is_empty()) {
-                    host.clear_logs();
-                }
-                if had_switch_error && data.switch_result.is_none() && !data.switching {
-                    host.clear_switch_error();
-                }
-            }
             [sidebar_caption, title_caption]
         };
+        let toast_bottom = if self.state.page == Page::Proxies
+            && matches!(data.core, CoreStatus::Running)
+            && data.proxies.value.is_some()
+        {
+            test_button::TOAST_CLEARANCE
+        } else {
+            TOAST_BOTTOM
+        };
+        drop(data);
+        self.toasts.show(ctx, toast_bottom);
+
         if self.preferences.values.github_proxy != previous.github_proxy {
-            self.managed
-                .set_github_proxy(self.preferences.values.github_proxy);
+            self.backend.send(Command::SetGithubProxy(
+                self.preferences.values.github_proxy,
+            ));
         }
         let values = &mut self.preferences.values;
         let logical_size = size * zoom;
@@ -636,155 +614,26 @@ impl eframe::App for App<'_> {
     }
 }
 
-fn show_toasts(ctx: &egui::Context, data: &mut Dashboard, bottom: f32) {
-    let now = Instant::now();
-    let dt = ctx.input(|input| input.stable_dt).clamp(0.0, 0.1);
-    data.toasts.retain(|toast| {
-        now.duration_since(toast.created) < TOAST_ENTER + toast.duration + TOAST_EXIT
-    });
-    if data.toasts.is_empty() {
-        return;
-    }
-
-    let content_width = (ctx.content_rect().width() - 32.0).max(TOAST_PADDING + 24.0);
-    let max_text = (content_width - TOAST_PADDING).max(24.0);
-    for (index, toast) in data.toasts.iter_mut().enumerate() {
-        let age = now.duration_since(toast.created);
-        let target = bottom + TOAST_STEP * index as f32;
-        let smoothing = 1.0 - (-dt * 18.0).exp();
-        let shown = toast.shown_y.get_or_insert(target);
-        *shown += (target - *shown) * smoothing;
-
-        let galley = toast_galley(ctx, &toast.text, max_text);
-        let width = (galley.size().x + TOAST_PADDING).min(content_width);
-        let (opacity, slide) = if age < TOAST_ENTER {
-            let t = age.as_secs_f32() / TOAST_ENTER.as_secs_f32();
-            (
-                ease_out_cubic(t),
-                (1.0 - ease_out_expo(t)) * (width + TOAST_RIGHT),
-            )
-        } else if age < TOAST_ENTER + toast.duration {
-            (1.0, 0.0)
-        } else {
-            let t = (age - TOAST_ENTER - toast.duration).as_secs_f32() / TOAST_EXIT.as_secs_f32();
-            (1.0 - ease_out_cubic(t), 0.0)
-        };
-        if opacity <= 0.0 {
-            continue;
-        }
-        let kind = toast.kind;
-        egui::Area::new(egui::Id::new(("toast", toast.id)))
-            .anchor(
-                egui::Align2::RIGHT_BOTTOM,
-                Vec2::new(TOAST_RIGHT - slide, -*shown),
-            )
-            .order(egui::Order::Foreground)
-            .interactable(false)
-            .show(ctx, |ui| toast_card(ui, kind, width, &galley, opacity));
-    }
-    ctx.request_repaint_after(Duration::from_millis(16));
-}
-
-fn toast_galley(ctx: &egui::Context, text: &str, max_width: f32) -> Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = max_width;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.append(
-        text,
-        0.0,
-        egui::TextFormat::simple(
-            egui::FontId::new(TOAST_TEXT_SIZE, egui::FontFamily::Monospace),
-            egui::Color32::PLACEHOLDER,
-        ),
-    );
-    ctx.fonts_mut(|fonts| fonts.layout_job(job))
-}
-
-fn toast_card(
-    ui: &mut egui::Ui,
-    kind: ToastKind,
-    width: f32,
-    galley: &Arc<egui::Galley>,
-    opacity: f32,
-) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TOAST_HEIGHT), Sense::hover());
-    let painter = ui.painter();
-    let alpha = |value: u8| (f32::from(value) * opacity).round() as u8;
-    painter.add(
-        egui::epaint::Shadow {
-            offset: [0, 4],
-            blur: 12,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(alpha(70)),
-        }
-        .as_shape(rect, TOAST_RADIUS),
-    );
-    painter.rect_filled(
-        rect,
-        TOAST_RADIUS,
-        egui::Color32::from_rgba_unmultiplied(0, 0, 0, alpha(0x90)),
-    );
-    let tone = toast_tone(kind);
-    let tint = egui::Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), alpha(255));
-    toast_icon(kind).paint(
-        ui,
-        egui::Pos2::new(rect.left() + TOAST_ICON_X, rect.center().y),
-        15.0,
-        tint,
-    );
-    let text_color = egui::Color32::from_rgba_unmultiplied(0xE4, 0xE4, 0xE8, alpha(255));
-    let clip = Rect::from_min_max(
-        egui::Pos2::new(rect.left() + TOAST_TEXT_X, rect.top()),
-        egui::Pos2::new(rect.right() - 9.0, rect.bottom()),
-    );
-    painter.with_clip_rect(clip).galley(
-        egui::Pos2::new(
-            rect.left() + TOAST_TEXT_X,
-            rect.center().y - galley.size().y * 0.5,
-        ),
-        galley.clone(),
-        text_color,
-    );
-}
-
-fn toast_icon(kind: ToastKind) -> Icon {
-    match kind {
-        ToastKind::Info => Icon::Info,
-        ToastKind::Success => Icon::Check,
-        ToastKind::Error => Icon::Warning,
+impl Drop for App<'_> {
+    fn drop(&mut self) {
+        self.preferences.flush(self.owns_instance);
     }
 }
 
-fn toast_tone(kind: ToastKind) -> egui::Color32 {
-    match kind {
-        ToastKind::Info => egui::Color32::from_rgb(0xC9, 0xC9, 0xC9),
-        ToastKind::Success => egui::Color32::from_rgb(0x78, 0xC8, 0x6E),
-        ToastKind::Error => egui::Color32::from_rgb(0xE7, 0x4C, 0x4C),
+fn routing_mode_label(mode: RoutingMode) -> &'static str {
+    match mode {
+        RoutingMode::Rule => i18n::get("bclash.routing.rule"),
+        RoutingMode::Global => i18n::get("bclash.routing.global"),
+        RoutingMode::Direct => i18n::get("bclash.routing.direct"),
     }
-}
-
-fn ease_out_expo(t: f32) -> f32 {
-    if t <= 0.0 {
-        0.0
-    } else if t >= 1.0 {
-        1.0
-    } else {
-        1.0 - 2.0_f32.powf(-10.0 * t)
-    }
-}
-
-fn ease_out_cubic(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let inverse = 1.0 - t;
-    1.0 - inverse * inverse * inverse
 }
 
 fn routing_mode_control(
     ui: &mut egui::Ui,
     palette: Palette,
-    data: &mut Dashboard,
-    sender: &tokio::sync::mpsc::Sender<RoutingMode>,
+    data: &BackendState,
+    backend: &dyn BackendClient,
+    toasts: &mut Toasts,
 ) {
     let current = data.routing_mode.value;
     let ready = matches!(data.core, CoreStatus::Running)
@@ -797,8 +646,9 @@ fn routing_mode_control(
         let width = (ui.available_width() - 6.0).max(0.0) / 3.0;
         for mode in RoutingMode::ALL {
             let selected = Some(mode) == current;
-            let button = Button::selectable(selected, RichText::new(mode.label()).size(12.0))
-                .min_size(Vec2::new(width, 25.0));
+            let button =
+                Button::selectable(selected, RichText::new(routing_mode_label(mode)).size(12.0))
+                    .min_size(Vec2::new(width, 25.0));
             let response = ui.add_enabled(ready, button);
             if !ready {
                 response.on_disabled_hover_text(if data.changing_mode {
@@ -809,13 +659,8 @@ fn routing_mode_control(
                         .as_deref()
                         .unwrap_or(i18n::get("bclash.mode.waiting"))
                 });
-            } else if response.clicked() && !selected {
-                if sender.try_send(mode).is_ok() {
-                    data.changing_mode = true;
-                    data.mode_error = None;
-                } else {
-                    data.mode_error = Some(i18n::get("bclash.mode.request_failed").into());
-                }
+            } else if response.clicked() && !selected && !backend.send(Command::SwitchMode(mode)) {
+                toasts.push(NoticeKind::Error, i18n::get("bclash.mode.request_failed"));
             }
         }
     });
@@ -830,12 +675,6 @@ fn routing_mode_control(
             .selectable(false),
         )
         .on_hover_text(error);
-    }
-}
-
-impl Drop for App<'_> {
-    fn drop(&mut self) {
-        self.preferences.flush(self.owns_instance);
     }
 }
 

@@ -10,10 +10,11 @@ use serde::Deserialize;
 use serde_yaml_ng::Value;
 
 use crate::{
+    domain::{ConfiguredGroup, LogLevel},
     i18n,
-    model::{ConfiguredGroup, LogLevel},
 };
 
+#[derive(Clone)]
 pub struct Controller {
     pub endpoint: Url,
     pub authorization: Option<HeaderValue>,
@@ -22,6 +23,7 @@ pub struct Controller {
     listeners: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct LocalController {
     pub address: String,
     pub secret: String,

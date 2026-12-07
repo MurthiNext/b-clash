@@ -7,7 +7,7 @@ use std::{
 
 use tokio::process::{Child, Command};
 
-use crate::config::LocalController;
+use super::config::LocalController;
 
 pub struct Process {
     child: Child,

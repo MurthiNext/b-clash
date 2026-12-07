@@ -31,13 +31,7 @@ mod unsupported {
     impl WindowHost {
         pub fn attach(&self, _: &eframe::CreationContext<'_>) {}
 
-        pub fn page(&self, _: crate::ui::Page) {}
-
-        pub fn filter(&self, _: Option<crate::model::LogLevel>) {}
-
-        pub fn clear_logs(&self) {}
-
-        pub fn clear_switch_error(&self) {}
+        pub fn page(&self, _: crate::frontend::Page) {}
 
         pub fn set_tray_enabled(&self, _: bool) {}
 

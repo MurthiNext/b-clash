@@ -11,9 +11,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
-use crate::{client::Source, i18n, model::CoreStatus, settings::GithubProxy};
+use crate::{domain::CoreStatus, i18n};
 
-use super::net;
+use super::{Context, net};
 
 const LATEST: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest";
 const RELEASES: &str = "https://github.com/MetaCubeX/mihomo/releases/download";
@@ -46,7 +46,8 @@ fn asset_name(tag: &str) -> Option<String> {
     Some(format!("mihomo-{platform}-{tag}.{format}"))
 }
 
-pub async fn download(binary: &Path, source: &Source, proxy: GithubProxy) -> Result<(), String> {
+pub async fn download(binary: &Path, context: &Context) -> Result<(), String> {
+    let proxy = context.github_proxy();
     if let Ok(info) = binary.metadata()
         && !info.is_file()
     {
@@ -55,7 +56,7 @@ pub async fn download(binary: &Path, source: &Source, proxy: GithubProxy) -> Res
     let parent = binary.parent().expect("Kernel has a parent directory");
     let disk_error = |err: io::Error| i18n::format("bclash.error.kernel_dir_write", &[&err.kind()]);
     std::fs::create_dir_all(parent).map_err(disk_error)?;
-    source.update(|data| {
+    context.update(|data| {
         data.core = CoreStatus::Downloading {
             received: 0,
             total: 0,
@@ -112,7 +113,7 @@ pub async fn download(binary: &Path, source: &Source, proxy: GithubProxy) -> Res
     let mut hash = Sha256::new();
     let mut received = 0;
     let mut displayed = 0;
-    source.update(|data| data.core = CoreStatus::Downloading { received, total });
+    context.update(|data| data.core = CoreStatus::Downloading { received, total });
     while let Some(chunk) = download
         .chunk()
         .await
@@ -127,7 +128,7 @@ pub async fn download(binary: &Path, source: &Source, proxy: GithubProxy) -> Res
         let percent = received * 100 / total;
         if percent != displayed {
             displayed = percent;
-            source.update(|data| data.core = CoreStatus::Downloading { received, total });
+            context.update(|data| data.core = CoreStatus::Downloading { received, total });
         }
     }
     if received != total || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected) {

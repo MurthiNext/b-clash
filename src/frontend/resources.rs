@@ -2,9 +2,8 @@ use chrono::{DateTime, Datelike, Local};
 use eframe::egui::{Label, RichText, ScrollArea, Ui};
 
 use crate::{
-    core::geo::GeoFileStatus,
+    domain::{BackendState, Feed, GeoFileStatus, ProviderResource},
     i18n,
-    model::{Dashboard, Feed, ProviderResource},
 };
 
 use super::{
@@ -15,7 +14,7 @@ use super::{
 
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
-pub(super) fn show(ui: &mut Ui, colors: Palette, data: &Dashboard) {
+pub(super) fn show(ui: &mut Ui, colors: Palette, data: &BackendState) {
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -27,7 +26,7 @@ pub(super) fn show(ui: &mut Ui, colors: Palette, data: &Dashboard) {
         });
 }
 
-fn proxy_section(ui: &mut Ui, colors: Palette, data: &Dashboard) {
+fn proxy_section(ui: &mut Ui, colors: Palette, data: &BackendState) {
     section(
         ui,
         colors,
@@ -69,7 +68,7 @@ fn proxy_section(ui: &mut Ui, colors: Palette, data: &Dashboard) {
     );
 }
 
-fn rule_section(ui: &mut Ui, colors: Palette, data: &Dashboard) {
+fn rule_section(ui: &mut Ui, colors: Palette, data: &BackendState) {
     section(
         ui,
         colors,
@@ -94,7 +93,7 @@ fn rule_section(ui: &mut Ui, colors: Palette, data: &Dashboard) {
     );
 }
 
-fn geo_section(ui: &mut Ui, colors: Palette, data: &Dashboard) {
+fn geo_section(ui: &mut Ui, colors: Palette, data: &BackendState) {
     section(ui, colors, "bclash.resources.geo", &data.geo, |ui, geo| {
         let schedule = match (geo.config.geo_auto_update, geo.config.geo_update_interval) {
             (Some(false), _) => i18n::get("bclash.resources.auto_off").to_owned(),

@@ -6,13 +6,15 @@ use eframe::egui::{
 };
 
 use crate::{
-    core::{Action, Managed},
-    desktop, i18n,
-    model::{CoreStatus, Dashboard},
+    backend::{Command, Paths},
+    desktop,
+    domain::{BackendState, CoreStatus},
+    i18n,
     settings::{Accent, CloseBehavior, GithubProxy, Preferences, Settings, Theme},
 };
 
 use super::{
+    BackendClient,
     theme::{self, Palette},
     widgets::{self, Icon, Transition},
 };
@@ -194,8 +196,8 @@ impl Options {
         &mut self,
         ui: &mut Ui,
         colors: Palette,
-        data: &Dashboard,
-        managed: &Managed,
+        data: &BackendState,
+        backend: &dyn BackendClient,
         preferences: &mut Preferences,
     ) {
         let rail_width = (ui.available_width() * 0.32).clamp(100.0, 140.0);
@@ -207,7 +209,7 @@ impl Options {
                 Layout::top_down(Align::Min),
                 |ui| self.rail(ui, colors, rail_width),
             );
-            ui.vertical(|ui| self.content(ui, colors, data, managed, preferences));
+            ui.vertical(|ui| self.content(ui, colors, data, backend, preferences));
         });
     }
 
@@ -215,8 +217,8 @@ impl Options {
         &mut self,
         ui: &mut Ui,
         colors: Palette,
-        data: &Dashboard,
-        managed: &Managed,
+        data: &BackendState,
+        backend: &dyn BackendClient,
         preferences: &mut Preferences,
     ) {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -247,7 +249,7 @@ impl Options {
         scroll.id_salt(*section).show(ui, |ui| {
             transition.show(ui, |ui| {
                 if *section == Section::Core {
-                    let rect = core_card(ui, colors, data, managed, error);
+                    let rect = core_card(ui, colors, data, backend, error);
                     highlight(ui, colors, reveal, Entry::Core, rect);
                 } else {
                     let rows = section.rows();
@@ -266,7 +268,7 @@ impl Options {
                                         colors,
                                         entry,
                                         &mut preferences.values,
-                                        managed,
+                                        backend.paths(),
                                         error,
                                         general,
                                     );
@@ -432,7 +434,7 @@ fn render_row(
     colors: Palette,
     entry: Entry,
     settings: &mut Settings,
-    managed: &Managed,
+    paths: &Paths,
     error: &mut Option<String>,
     general: &mut General,
 ) -> Rect {
@@ -524,9 +526,9 @@ fn render_row(
         Entry::Config | Entry::ConfigDirectory | Entry::WorkDirectory => {
             setting_row(ui, entry, |ui| {
                 let (path, edit) = match entry {
-                    Entry::Config => (&managed.paths.config, true),
-                    Entry::ConfigDirectory => (&managed.paths.config_dir, false),
-                    _ => (&managed.paths.work, false),
+                    Entry::Config => (&paths.config, true),
+                    Entry::ConfigDirectory => (&paths.config_dir, false),
+                    _ => (&paths.work, false),
                 };
                 if file_control(ui, colors, path, edit) {
                     *error = open_path(path, edit).err();
@@ -629,8 +631,8 @@ fn accent_picker(ui: &mut Ui, colors: Palette, label: &str, accent: &mut Accent)
 fn core_card(
     ui: &mut Ui,
     colors: Palette,
-    data: &Dashboard,
-    managed: &Managed,
+    data: &BackendState,
+    backend: &dyn BackendClient,
     error: &mut Option<String>,
 ) -> Rect {
     colors
@@ -651,17 +653,17 @@ fn core_card(
             stage(ui, colors, data);
             ui.add_space(3.0);
             ui.horizontal(|ui| {
-                let installed = managed
-                    .paths
+                let installed = backend
+                    .paths()
                     .binary()
                     .metadata()
                     .is_ok_and(|info| info.is_file() && info.len() > 0);
                 let action = match data.core {
                     CoreStatus::Starting | CoreStatus::Running => {
                         if ui.button(i18n::get("bclash.core.restart")).clicked() {
-                            Some(Action::Start)
+                            Some(Command::Start)
                         } else if ui.button(i18n::get("bclash.core.stop")).clicked() {
-                            Some(Action::Stop)
+                            Some(Command::Stop)
                         } else {
                             None
                         }
@@ -680,9 +682,9 @@ fn core_card(
                                 )
                                 .clicked()
                             {
-                                Some(Action::Start)
+                                Some(Command::Start)
                             } else if ui.button(i18n::get("bclash.core.redownload")).clicked() {
-                                Some(Action::Download)
+                                Some(Command::Download)
                             } else {
                                 None
                             }
@@ -696,7 +698,7 @@ fn core_card(
                             )
                             .clicked()
                         {
-                            Some(Action::Download)
+                            Some(Command::Download)
                         } else {
                             None
                         }
@@ -706,12 +708,12 @@ fn core_card(
                     | CoreStatus::Extras { .. } => ui
                         .button(i18n::get("bclash.core.cancel"))
                         .clicked()
-                        .then_some(Action::Stop),
+                        .then_some(Command::Stop),
                     CoreStatus::Stopping => None,
                 };
                 if let Some(action) = action {
-                    *error = (!managed.request(action))
-                        .then(|| i18n::get("bclash.core.busy").to_owned());
+                    *error =
+                        (!backend.send(action)).then(|| i18n::get("bclash.core.busy").to_owned());
                 }
                 if matches!(data.core, CoreStatus::Starting | CoreStatus::Running) {
                     ui.add_enabled(false, Button::new(i18n::get("bclash.core.download")))
@@ -723,7 +725,7 @@ fn core_card(
         .rect
 }
 
-pub fn status(ui: &mut Ui, colors: Palette, data: &Dashboard) {
+pub fn status(ui: &mut Ui, colors: Palette, data: &BackendState) {
     let (label, tint) = match &data.core {
         CoreStatus::Starting | CoreStatus::Running if data.version.error.is_some() => {
             (i18n::get("bclash.core.status.controller"), colors.orange)
@@ -762,7 +764,7 @@ pub fn status(ui: &mut Ui, colors: Palette, data: &Dashboard) {
     });
 }
 
-pub fn welcome(ui: &mut Ui, colors: Palette, data: &Dashboard) -> bool {
+pub fn welcome(ui: &mut Ui, colors: Palette, data: &BackendState) -> bool {
     colors
         .card(16)
         .show(ui, |ui| {
@@ -793,7 +795,7 @@ pub fn welcome(ui: &mut Ui, colors: Palette, data: &Dashboard) -> bool {
         .inner
 }
 
-fn stage(ui: &mut Ui, colors: Palette, data: &Dashboard) {
+fn stage(ui: &mut Ui, colors: Palette, data: &BackendState) {
     let hint = match &data.core {
         CoreStatus::Preparing => i18n::get("bclash.core.stage.preparing"),
         CoreStatus::Downloading { received, total } => {

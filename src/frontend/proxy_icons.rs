@@ -11,7 +11,7 @@ use eframe::egui::{Color32, ColorImage, Context, Rect, TextureHandle, TextureOpt
 use reqwest::{Client, Url};
 use resvg::{tiny_skia, usvg};
 use tokio::{
-    runtime::Handle,
+    runtime::Runtime,
     sync::{Semaphore, oneshot},
     task::{JoinHandle, spawn_blocking},
 };
@@ -29,12 +29,12 @@ fn http_client() -> Option<Client> {
 }
 
 pub(super) struct ProxyIcons {
+    icons: HashMap<String, Icon>,
     base: PathBuf,
-    runtime: Handle,
+    runtime: Option<Runtime>,
     window: Weak<Context>,
     slots: Arc<Semaphore>,
     http: Arc<OnceLock<Option<Client>>>,
-    icons: HashMap<String, Icon>,
 }
 
 enum Icon {
@@ -54,10 +54,14 @@ impl Drop for Load {
 }
 
 impl ProxyIcons {
-    pub(super) fn new(base: PathBuf, runtime: Handle, window: Weak<Context>) -> Self {
+    pub(super) fn new(base: PathBuf, window: Weak<Context>) -> Self {
         Self {
             base,
-            runtime,
+            runtime: tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .ok(),
             window,
             slots: Arc::new(Semaphore::new(4)),
             http: Arc::new(OnceLock::new()),
@@ -77,17 +81,17 @@ impl ProxyIcons {
             return false;
         };
         let Some(icon) = self.icons.get_mut(source) else {
-            self.icons.insert(
+            let Some(load) = start(
+                self.runtime.as_ref(),
+                self.window.clone(),
+                self.base.clone(),
+                self.slots.clone(),
+                self.http.clone(),
                 source.to_owned(),
-                Icon::Loading(start(
-                    &self.runtime,
-                    self.window.clone(),
-                    self.base.clone(),
-                    self.slots.clone(),
-                    self.http.clone(),
-                    source.to_owned(),
-                )),
-            );
+            ) else {
+                return false;
+            };
+            self.icons.insert(source.to_owned(), Icon::Loading(load));
             return false;
         };
         if let Icon::Loading(load) = icon {
@@ -118,13 +122,14 @@ impl ProxyIcons {
 }
 
 fn start(
-    runtime: &Handle,
+    runtime: Option<&Runtime>,
     window: Weak<Context>,
     base: PathBuf,
     slots: Arc<Semaphore>,
     http: Arc<OnceLock<Option<Client>>>,
     source: String,
-) -> Load {
+) -> Option<Load> {
+    let runtime = runtime?;
     let (send, image) = oneshot::channel();
     let task = runtime.spawn(async move {
         let Ok(_slot) = slots.acquire().await else {
@@ -137,7 +142,7 @@ fn start(
             window.request_repaint();
         }
     });
-    Load { image, task }
+    Some(Load { image, task })
 }
 
 async fn load(

@@ -1,16 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod client;
-mod config;
-mod core;
+mod backend;
 mod desktop;
+mod domain;
+mod frontend;
 mod i18n;
-mod model;
 mod settings;
-mod traffic;
-mod ui;
 
-use std::error::Error;
+use std::{error::Error, sync::Arc};
 
 fn main() -> Result<(), Box<dyn Error>> {
     #[cfg(windows)]
@@ -18,7 +15,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         return desktop::run_window_child();
     }
     let (directory, restarting) = desktop::launch_context()?;
-    let paths = core::Paths::new(directory, restarting);
+    let paths = backend::Paths::new(directory, restarting);
     let preferences = settings::Preferences::load(paths.config_dir.join("settings.json"));
     let saved = &preferences.values;
     let startup_error = if desktop::SUPPORTED && saved.auto_elevate && !desktop::is_elevated() {
@@ -29,15 +26,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         None
     };
-    let managed = core::Managed::new(paths, saved.github_proxy)?;
+    let backend = Arc::new(backend::Backend::start(paths, saved.github_proxy)?);
+    let client = frontend::LocalBackend::new(backend);
     #[cfg(windows)]
     {
-        desktop::run_tray(&managed, preferences, restarting, startup_error)
+        desktop::run_tray(&client, preferences, restarting, startup_error)
     }
     #[cfg(not(windows))]
     {
         let mut preferences = preferences;
-        ui::WindowState::default().show(&managed, &mut preferences, None, startup_error)?;
+        frontend::WindowState::default().show(&client, &mut preferences, None, startup_error)?;
         Ok(())
     }
 }

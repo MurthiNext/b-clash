@@ -5,7 +5,7 @@ use eframe::egui::{
     epaint::Shadow,
 };
 
-use crate::{i18n, model::TestProgress};
+use crate::{domain::TestProgress, i18n};
 
 use super::{PAGE_MARGIN_BOTTOM, theme::Palette, widgets::Icon};
 

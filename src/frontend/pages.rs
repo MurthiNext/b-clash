@@ -5,12 +5,16 @@ use eframe::egui::{
 };
 
 use crate::{
+    backend::Command,
+    domain::{
+        BackendState, Connection, Feed, LOG_LIMIT, LogLevel, Rules, TRAFFIC_SAMPLES, Traffic,
+        TrafficTotals, Usage,
+    },
     i18n,
-    model::{Connection, Dashboard, Feed, LOG_LIMIT, LogLevel, Rules, TRAFFIC_SAMPLES, Traffic},
-    traffic::{TrafficTotals, Usage},
 };
 
 use super::{
+    BackendClient,
     proxies::Proxies,
     table::{self, ROW_HEIGHT, TableColumn, cell},
     theme::{self, Palette},
@@ -123,8 +127,9 @@ impl Pages {
         &mut self,
         ui: &mut Ui,
         colors: Palette,
-        data: &mut Dashboard,
+        data: &BackendState,
         widths: &mut BTreeMap<String, Vec<u32>>,
+        backend: &dyn BackendClient,
     ) {
         let Some(kernel_level) = data.log_level else {
             empty(ui, colors, i18n::get("bclash.logs.silent"));
@@ -136,7 +141,7 @@ impl Pages {
         let mut selected = log_filter;
         let failed = data.logs.error.is_some();
         feed_error(ui, colors, &data.logs);
-        let Some(logs) = &mut data.logs.value else {
+        let Some(logs) = &data.logs.value else {
             waiting(ui, colors, i18n::get("bclash.logs.loading"), failed);
             return;
         };
@@ -154,7 +159,7 @@ impl Pages {
                 )
                 .clicked()
             {
-                logs.clear();
+                backend.send(Command::ClearLogs);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 widgets::search(
@@ -169,7 +174,6 @@ impl Pages {
         if selected != log_filter {
             self.log_filter = Some(selected);
         }
-        data.log_filter = selected.minimum();
         let query = self.log_search.trim().to_lowercase();
         let shown: Vec<_> = logs
             .iter()
@@ -228,7 +232,7 @@ impl Pages {
         &mut self,
         ui: &mut Ui,
         colors: Palette,
-        data: &Dashboard,
+        data: &BackendState,
         widths: &mut BTreeMap<String, Vec<u32>>,
     ) {
         feed_error(ui, colors, &data.traffic);
@@ -383,7 +387,7 @@ impl Pages {
         &mut self,
         ui: &mut Ui,
         colors: Palette,
-        data: &Dashboard,
+        data: &BackendState,
         widths: &mut BTreeMap<String, Vec<u32>>,
     ) {
         let history = &data.traffic_history;
@@ -731,6 +735,15 @@ fn connection_detail(
     open
 }
 
+fn log_level_label(level: LogLevel) -> &'static str {
+    match level {
+        LogLevel::Debug => i18n::get("bclash.logs.level_debug"),
+        LogLevel::Info => i18n::get("bclash.logs.level_info"),
+        LogLevel::Warn => i18n::get("bclash.logs.level_warn"),
+        LogLevel::Error => i18n::get("bclash.logs.level_error"),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 enum LogFilter {
@@ -750,14 +763,7 @@ impl LogFilter {
     fn label(self) -> &'static str {
         match self {
             Self::All => i18n::get("bclash.logs.filter_all"),
-            Self::Level(level) => level.label(),
-        }
-    }
-
-    fn minimum(self) -> Option<LogLevel> {
-        match self {
-            Self::All => None,
-            Self::Level(level) => Some(level),
+            Self::Level(level) => log_level_label(level),
         }
     }
 

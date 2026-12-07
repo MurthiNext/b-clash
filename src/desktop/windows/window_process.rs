@@ -1,11 +1,12 @@
 use std::{
+    collections::VecDeque,
     error::Error,
     ffi::OsString,
     io::{self, BufRead, BufReader, Read, Write},
     panic::{self, AssertUnwindSafe},
-    process::{Command, Stdio},
+    process::{Command as ProcessCommand, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock, RwLockReadGuard, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -13,21 +14,20 @@ use std::{
     time::Duration,
 };
 
+use eframe::egui;
 use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeMap};
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
+use super::tray::{Tray, wake};
 use crate::{
-    client::{Selection, TestRequest},
-    core::{Action, Commands, Managed, Paths},
-    i18n,
-    model::{Dashboard, LogLevel, RoutingMode, ToastKind},
-    settings::{GithubProxy, Preferences, Settings},
-    ui::{Page, WindowState},
+    backend::{Command, Paths},
+    domain::{BackendState, Notice},
+    frontend::{BackendClient, Page, WindowState},
+    settings::{Preferences, Settings},
 };
 
-use super::tray::{Tray, wake};
-
 pub const WINDOW_CHILD_ARG: &str = "--window-child";
+
 const REFRESH: Duration = Duration::from_millis(200);
 
 #[derive(Serialize, Deserialize)]
@@ -38,24 +38,18 @@ struct Bootstrap {
     startup_error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 enum Change {
     Window(usize),
     Page(Page),
     Tray(bool),
-    Filter(Option<LogLevel>),
-    ClearLogs,
-    ClearSwitchError,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Exchange {
+    page: Page,
     changes: Vec<Change>,
-    action: Option<Action>,
-    selection: Option<Selection>,
-    mode: Option<RoutingMode>,
-    test: bool,
-    proxy: GithubProxy,
+    commands: Vec<Command>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,13 +67,15 @@ enum Request {
 
 #[derive(Serialize)]
 struct Reply<'a> {
-    dashboard: Option<DashboardView<'a>>,
+    state: Option<StateView<'a>>,
+    notices: Vec<Notice>,
     tray: Option<TrayResult>,
 }
 
 #[derive(Deserialize)]
 struct Received {
-    dashboard: Option<Dashboard>,
+    state: Option<BackendState>,
+    notices: Vec<Notice>,
     tray: Option<TrayResult>,
 }
 
@@ -88,20 +84,21 @@ struct TrayResult {
     error: Option<String>,
 }
 
-struct DashboardView<'a>(&'a Dashboard, Page);
+struct StateView<'a>(&'a BackendState, Page);
 
-impl Serialize for DashboardView<'_> {
+impl Serialize for StateView<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let data = self.0;
         let mut map = serializer.serialize_map(None)?;
         macro_rules! fields {
-            ($($field:ident),* $(,)?) => {
+            ($($field:ident),* $(,)?) => {{
                 $(map.serialize_entry(stringify!($field), &data.$field)?;)*
-            };
+            }};
         }
         fields!(
             core,
-            revision,
+            sequence,
+            session,
             owns_instance,
             endpoint,
             version,
@@ -109,43 +106,23 @@ impl Serialize for DashboardView<'_> {
             changing_mode,
             mode_error,
             log_level,
-            log_filter,
-            toasts,
+            switching,
+            switch_error,
+            testing,
         );
         match self.1 {
-            Page::Proxies => {
-                fields!(
-                    proxy_groups,
-                    proxies,
-                    proxy_providers,
-                    switching,
-                    switch_result,
-                    tested,
-                    testing,
-                    test_error,
-                );
-            }
-            Page::Resources => {
-                fields!(
-                    proxy_providers,
-                    rule_providers,
-                    geo,
-                    proxy_update_intervals,
-                    rule_update_intervals,
-                );
-            }
-            Page::Rules => {
-                fields!(rules);
-            }
-            Page::Logs => {
-                fields!(logs);
-            }
-            Page::Connections => {
-                fields!(connections, traffic);
-            }
-            Page::Traffic => {
-                fields!(traffic_history);
-            }
+            Page::Proxies => fields!(proxy_groups, proxies, proxy_providers, tested),
+            Page::Resources => fields!(
+                proxy_providers,
+                rule_providers,
+                geo,
+                proxy_update_intervals,
+                rule_update_intervals,
+            ),
+            Page::Rules => fields!(rules),
+            Page::Logs => fields!(logs),
+            Page::Connections => fields!(connections, traffic),
+            Page::Traffic => fields!(traffic_history),
             Page::Options => {}
         }
         map.end()
@@ -203,6 +180,7 @@ struct WindowStatus {
 
 enum WindowEvent {
     Changed(Change),
+    Command(Command),
     Closed(Box<Closed>),
 }
 
@@ -226,18 +204,6 @@ impl WindowHost {
         self.send(Change::Page(page));
     }
 
-    pub fn filter(&self, filter: Option<LogLevel>) {
-        self.send(Change::Filter(filter));
-    }
-
-    pub fn clear_logs(&self) {
-        self.send(Change::ClearLogs);
-    }
-
-    pub fn clear_switch_error(&self) {
-        self.send(Change::ClearSwitchError);
-    }
-
     pub fn set_tray_enabled(&self, enabled: bool) {
         self.send(Change::Tray(enabled));
     }
@@ -256,39 +222,110 @@ impl WindowHost {
     }
 }
 
+struct Mirror {
+    state: Arc<RwLock<BackendState>>,
+    events: Mutex<Option<mpsc::Sender<WindowEvent>>>,
+    window: Arc<Mutex<Weak<egui::Context>>>,
+    notices: Arc<Mutex<VecDeque<Notice>>>,
+    paths: Arc<Paths>,
+}
+
+impl Mirror {
+    fn repaint(&self) {
+        let window = self
+            .window
+            .lock()
+            .expect("Window context lock poisoned")
+            .clone();
+        if let Some(window) = window.upgrade() {
+            window.request_repaint();
+        }
+    }
+
+    fn detach(&self) {
+        self.events
+            .lock()
+            .expect("Window event lock poisoned")
+            .take();
+    }
+}
+
+impl BackendClient for Mirror {
+    fn state(&self) -> RwLockReadGuard<'_, BackendState> {
+        self.state.read().expect("Mirror state lock poisoned")
+    }
+
+    fn send(&self, command: Command) -> bool {
+        self.events
+            .lock()
+            .expect("Window event lock poisoned")
+            .as_ref()
+            .is_some_and(|events| events.send(WindowEvent::Command(command)).is_ok())
+    }
+
+    fn take_notices(&self) -> Vec<Notice> {
+        self.notices
+            .lock()
+            .expect("Notice lock poisoned")
+            .drain(..)
+            .collect()
+    }
+
+    fn attach(&self, ctx: &egui::Context) -> Arc<egui::Context> {
+        let ctx = Arc::new(ctx.clone());
+        *self.window.lock().expect("Window context lock poisoned") = Arc::downgrade(&ctx);
+        ctx
+    }
+
+    fn paths(&self) -> &Paths {
+        &self.paths
+    }
+}
+
 pub fn run_window_child() -> Result<(), Box<dyn Error>> {
     let mut pipe = Pipe::new(io::stdin(), io::stdout());
     let init: Bootstrap = pipe.read()?;
-    let paths = Paths::new(init.directory.into(), false);
+    let paths = Arc::new(Paths::new(init.directory.clone().into(), false));
     let mut preferences = Preferences::load(paths.config_dir.join("settings.json"));
-    preferences.values = init.settings;
-    let (managed, mut commands) = Managed::channels(paths, preferences.values.github_proxy)?;
+    preferences.values = init.settings.clone();
     let mut window = init.window;
     let (events, incoming) = mpsc::channel();
     let status = Arc::new(WindowStatus::default());
     let host = WindowHost {
-        events,
+        events: events.clone(),
         status: status.clone(),
     };
-    let service = &managed;
+    let mirror = Mirror {
+        state: Arc::new(RwLock::new(BackendState::default())),
+        events: Mutex::new(Some(events.clone())),
+        window: Arc::new(Mutex::new(Weak::new())),
+        notices: Arc::new(Mutex::new(VecDeque::new())),
+        paths,
+    };
     thread::scope(|scope| -> Result<(), Box<dyn Error>> {
-        let bridge = scope.spawn(move || {
-            let result = exchange_window(&mut pipe, &incoming, service, &mut commands, &status);
-            if result.is_err() {
-                status.disconnected.store(true, Ordering::Relaxed);
-                service.source.repaint();
-            }
-            result
-        });
-        let shown = window.show(&managed, &mut preferences, Some(&host), init.startup_error);
+        let bridge = {
+            let mirror = &mirror;
+            let status = &status;
+            scope.spawn(move || {
+                let result = exchange_window(&mut pipe, &incoming, mirror, status);
+                if result.is_err() {
+                    status.disconnected.store(true, Ordering::Relaxed);
+                    mirror.repaint();
+                }
+                result
+            })
+        };
+        let shown = window.show(&mirror, &mut preferences, Some(&host), init.startup_error);
         if let Ok(to_tray) = &shown {
-            let _ = host.events.send(WindowEvent::Closed(Box::new(Closed {
+            let _ = events.send(WindowEvent::Closed(Box::new(Closed {
                 window,
-                settings: preferences.values,
+                settings: preferences.values.clone(),
                 to_tray: *to_tray,
             })));
         }
+        mirror.detach();
         drop(host);
+        drop(events);
         let connected = bridge
             .join()
             .map_err(|_| io::Error::other("Window bridge panicked"))?;
@@ -301,10 +338,10 @@ pub fn run_window_child() -> Result<(), Box<dyn Error>> {
 fn exchange_window<R: Read, W: Write>(
     pipe: &mut Pipe<R, W>,
     incoming: &mpsc::Receiver<WindowEvent>,
-    managed: &Managed,
-    commands: &mut Commands,
+    mirror: &Mirror,
     status: &WindowStatus,
 ) -> io::Result<()> {
+    let mut page = Page::default();
     loop {
         let first = match incoming.recv_timeout(REFRESH) {
             Ok(event) => Some(event),
@@ -312,46 +349,50 @@ fn exchange_window<R: Read, W: Write>(
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         };
         let mut changes = Vec::new();
+        let mut commands = Vec::new();
         let mut closed = None;
         for event in first.into_iter().chain(incoming.try_iter()) {
             match event {
+                WindowEvent::Changed(Change::Page(new_page)) => {
+                    page = new_page;
+                    changes.push(Change::Page(new_page));
+                }
                 WindowEvent::Changed(change) => changes.push(change),
+                WindowEvent::Command(command) => commands.push(command),
                 WindowEvent::Closed(value) => closed = Some(value),
             }
         }
         pipe.send(&Request::Exchange(Exchange {
+            page,
             changes,
-            action: commands.actions.try_recv().ok(),
-            selection: commands.selections.try_recv().ok(),
-            mode: commands.modes.try_recv().ok(),
-            test: commands.tests.try_recv().is_ok(),
-            proxy: managed.github_proxy(),
+            commands,
         }))?;
         let reply: Received = pipe.read()?;
-        if let Some(closed) = closed {
-            return pipe.send(&Request::Closed(closed));
+        let updated = reply.state.is_some() || !reply.notices.is_empty() || reply.tray.is_some();
+        if let Some(next) = reply.state {
+            *mirror.state.write().expect("Mirror state lock poisoned") = next;
         }
-        let updated = reply.dashboard.is_some() || reply.tray.is_some();
-        if let Some(mut next) = reply.dashboard {
-            let mut current = managed.dashboard.lock().expect("Dashboard lock poisoned");
-            for toast in &mut next.toasts {
-                if let Some(previous) = current.toasts.iter().find(|item| item.id == toast.id) {
-                    toast.shown_y = previous.shown_y;
-                }
-            }
-            *current = next;
+        if !reply.notices.is_empty() {
+            mirror
+                .notices
+                .lock()
+                .expect("Notice lock poisoned")
+                .extend(reply.notices);
         }
         if let Some(tray) = reply.tray {
             *status.tray.lock().expect("Tray status lock poisoned") = Some(tray);
         }
         if updated {
-            managed.source.repaint();
+            mirror.repaint();
+        }
+        if let Some(closed) = closed {
+            return pipe.send(&Request::Closed(closed));
         }
     }
 }
 
 pub fn run_tray(
-    managed: &Managed,
+    backend: &dyn BackendClient,
     mut preferences: Preferences,
     restarting: bool,
     mut startup_error: Option<String>,
@@ -360,18 +401,24 @@ pub fn run_tray(
         Ok(tray) => tray,
         Err(error) => {
             startup_error
-                .get_or_insert_with(|| i18n::format("bclash.desktop.tray_init", &[&error]));
-            WindowState::default().show(managed, &mut preferences, None, startup_error)?;
+                .get_or_insert_with(|| crate::i18n::format("bclash.desktop.tray_init", &[&error]));
+            crate::frontend::WindowState::default().show(
+                backend,
+                &mut preferences,
+                None,
+                startup_error,
+            )?;
             return Ok(());
         }
     };
     if let Err(error) = tray.set_enabled(preferences.values.uses_tray()) {
-        startup_error.get_or_insert_with(|| error.to_string());
+        startup_error.get_or_insert(error.to_string());
     }
     let mut window = WindowState::default();
-    let mut settings = preferences.values;
+    let mut settings = preferences.values.clone();
     let mut waiting =
         settings.start_hidden && !restarting && startup_error.is_none() && tray.is_enabled();
+    let mut first = true;
     loop {
         if waiting && !tray.wait_for_open()? {
             return Ok(());
@@ -380,12 +427,17 @@ pub fn run_tray(
             .take()
             .or_else(|| tray.take_error().map(|error| error.to_string()));
         let init = Bootstrap {
-            directory: managed.paths.config_dir.clone().into_os_string(),
+            directory: backend.paths().config_dir.clone().into_os_string(),
             window: std::mem::take(&mut window),
             settings: settings.clone(),
             startup_error: window_error,
         };
-        let closed = run_child(managed, &tray, init);
+        if !first {
+            // 窗口重开时不重放陈旧提示。
+            let _ = backend.take_notices();
+        }
+        let closed = run_child(backend, &tray, init);
+        first = false;
         if tray.exit_requested() {
             return Ok(());
         }
@@ -393,7 +445,10 @@ pub fn run_tray(
             Ok(Some(closed)) => closed,
             Ok(None) => return Ok(()),
             Err(error) if tray.is_enabled() => {
-                startup_error = Some(i18n::format("bclash.desktop.window_failed", &[&error]));
+                startup_error = Some(crate::i18n::format(
+                    "bclash.desktop.window_failed",
+                    &[&error],
+                ));
                 waiting = true;
                 continue;
             }
@@ -414,8 +469,12 @@ enum TrayEvent {
     Closed(io::Result<Box<Closed>>),
 }
 
-fn run_child(managed: &Managed, tray: &Tray, init: Bootstrap) -> io::Result<Option<Box<Closed>>> {
-    let mut child = Command::new(std::env::current_exe()?)
+fn run_child(
+    backend: &dyn BackendClient,
+    tray: &Tray,
+    init: Bootstrap,
+) -> io::Result<Option<Box<Closed>>> {
+    let mut child = ProcessCommand::new(std::env::current_exe()?)
         .arg(WINDOW_CHILD_ARG)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -434,7 +493,7 @@ fn run_child(managed: &Managed, tray: &Tray, init: Bootstrap) -> io::Result<Opti
         let tray_error = &tray_error;
         scope.spawn(move || {
             let closed = panic::catch_unwind(AssertUnwindSafe(|| {
-                serve_child(&mut pipe, managed, &events, tray_error, handle, init)
+                serve_child(&mut pipe, backend, &events, tray_error, handle, init)
             }))
             .unwrap_or_else(|_| Err(io::Error::other("Window bridge panicked")));
             let _ = events.send(TrayEvent::Closed(closed));
@@ -487,7 +546,7 @@ fn dispatch_child(
 
 fn serve_child<R: Read, W: Write>(
     pipe: &mut Pipe<R, W>,
-    managed: &Managed,
+    backend: &dyn BackendClient,
     events: &mpsc::Sender<TrayEvent>,
     tray_error: &Mutex<Option<TrayResult>>,
     handle: usize,
@@ -501,8 +560,7 @@ fn serve_child<R: Read, W: Write>(
             Request::Closed(closed) => return Ok(closed),
             Request::Exchange(exchange) => exchange,
         };
-        let initial_page = page;
-        let mut tray_result = tray_error.lock().expect("Tray error lock poisoned").take();
+        let tray_result = tray_error.lock().expect("Tray error lock poisoned").take();
         for change in exchange.changes {
             match change {
                 Change::Window(window) => {
@@ -511,37 +569,29 @@ fn serve_child<R: Read, W: Write>(
                         .map_err(io::Error::other)?;
                     wake(handle);
                 }
-                Change::Page(new_page) => page = new_page,
                 Change::Tray(enabled) => {
                     let (sender, reply) = mpsc::sync_channel(1);
                     events
                         .send(TrayEvent::Enabled(enabled, sender))
                         .map_err(io::Error::other)?;
                     wake(handle);
-                    tray_result = Some(reply.recv().map_err(io::Error::other)?);
+                    let _ = reply.recv().map_err(io::Error::other)?;
                 }
-                Change::Filter(filter) => managed.source.update(|data| data.log_filter = filter),
-                Change::ClearLogs => managed.source.update(|data| {
-                    if let Some(logs) = &mut data.logs.value {
-                        logs.clear();
-                    }
-                }),
-                Change::ClearSwitchError => managed.source.update(|data| data.switch_result = None),
+                Change::Page(_) => {}
             }
         }
-        managed.set_github_proxy(exchange.proxy);
-        apply_commands(
-            managed,
-            exchange.action,
-            exchange.selection,
-            exchange.mode,
-            exchange.test,
-        );
-        let sequence = managed.source.updates.load(Ordering::Relaxed);
-        let data = managed.dashboard.lock().expect("Dashboard lock poisoned");
-        let changed = sent != Some(sequence) || initial_page != page;
+        for command in exchange.commands {
+            let _ = backend.send(command);
+        }
+        let previous_page = page;
+        page = exchange.page;
+        let data = backend.state();
+        let sequence = data.sequence;
+        let changed = sent != Some(sequence) || previous_page != page;
+        let notices = backend.take_notices();
         pipe.encode(&Reply {
-            dashboard: changed.then_some(DashboardView(&data, page)),
+            state: changed.then_some(StateView(&data, page)),
+            notices,
             tray: tray_result,
         })?;
         drop(data);
@@ -550,47 +600,160 @@ fn serve_child<R: Read, W: Write>(
     }
 }
 
-fn apply_commands(
-    managed: &Managed,
-    action: Option<Action>,
-    selection: Option<Selection>,
-    mode: Option<RoutingMode>,
-    test: bool,
-) {
-    if let Some(action) = action
-        && !managed.request(action)
-    {
-        managed
-            .source
-            .notify(ToastKind::Error, i18n::get("bclash.core.busy"));
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::{
+        backend::Selection,
+        domain::{
+            Catalog, Connections, CoreStatus, GeoConfig, GeoFile, GeoFileStatus, GeoResources,
+            ProxyProvidersResponse, RoutingMode, TestProgress,
+        },
+        settings::GithubProxy,
+    };
+
+    #[test]
+    fn page_views_decode_into_backend_state() {
+        let mut state = BackendState {
+            sequence: 9,
+            session: 3,
+            core: CoreStatus::Running,
+            endpoint: Some("http://127.0.0.1:9090/".into()),
+            ..BackendState::default()
+        };
+        state.routing_mode.update(Ok(RoutingMode::Rule));
+        state.proxies.update(Ok(Catalog {
+            proxies: BTreeMap::new(),
+        }));
+        let providers: ProxyProvidersResponse = serde_json::from_str(
+            r#"{
+                "providers": {
+                    "sub": {
+                        "vehicleType": "HTTP",
+                        "updatedAt": "2024-01-01T00:00:00Z",
+                        "testUrl": "https://www.gstatic.com/generate_204",
+                        "proxies": [{
+                            "name": "node",
+                            "type": "Shadowsocks",
+                            "now": "",
+                            "fixed": "",
+                            "hidden": false,
+                            "alive": true,
+                            "history": [],
+                            "testUrl": "",
+                            "extra": {}
+                        }],
+                        "subscriptionInfo": {"Upload": 1, "Download": 2, "Total": 10}
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        state.proxy_providers.update(Ok(providers.into()));
+        state.geo.update(Ok(GeoResources {
+            config: GeoConfig {
+                geo_auto_update: Some(true),
+                geo_update_interval: Some(24),
+                geodata_mode: Some(true),
+            },
+            files: Ok([
+                GeoFile {
+                    label: "GEOSITE".into(),
+                    name: "GeoSite.dat".into(),
+                    status: GeoFileStatus::Present(Some(std::time::SystemTime::now())),
+                },
+                GeoFile {
+                    label: "GEOIP".into(),
+                    name: "GeoIP.dat".into(),
+                    status: GeoFileStatus::Missing,
+                },
+                GeoFile {
+                    label: "ASN".into(),
+                    name: "ASN.mmdb".into(),
+                    status: GeoFileStatus::Unavailable,
+                },
+            ]),
+        }));
+        state.connections.update(Ok(Connections {
+            upload_total: 0,
+            download_total: 0,
+            connections: Vec::new(),
+        }));
+        state.traffic.update(Ok(Default::default()));
+        state.logs.update(Ok(Default::default()));
+        state.traffic_history.update(Ok(Default::default()));
+        state.testing = Some(TestProgress {
+            total: 2,
+            done: 1,
+            available: 1,
+        });
+        state.tested.insert("node".into(), 120);
+
+        for page in [
+            Page::Proxies,
+            Page::Rules,
+            Page::Resources,
+            Page::Logs,
+            Page::Connections,
+            Page::Traffic,
+            Page::Options,
+        ] {
+            let bytes = serde_json::to_vec(&StateView(&state, page)).unwrap();
+            let decoded: BackendState = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(decoded.sequence, state.sequence);
+            assert_eq!(decoded.session, state.session);
+            assert!(matches!(decoded.core, CoreStatus::Running));
+            assert_eq!(decoded.routing_mode.value, Some(RoutingMode::Rule));
+            assert!(decoded.testing.is_some());
+            let provider = decoded
+                .proxy_providers
+                .value
+                .as_ref()
+                .and_then(|providers| providers.get("node"));
+            match page {
+                Page::Proxies => {
+                    assert!(decoded.proxies.value.is_some());
+                    assert_eq!(decoded.tested.get("node"), Some(&120));
+                    assert!(provider.is_some());
+                }
+                Page::Resources => {
+                    assert!(decoded.proxies.value.is_none());
+                    assert!(provider.is_some());
+                    let geo = decoded.geo.value.as_ref().expect("geo resources");
+                    let files = geo.files.as_ref().expect("geo files");
+                    assert!(matches!(&files[0].status, GeoFileStatus::Present(Some(_))));
+                    assert!(matches!(&files[1].status, GeoFileStatus::Missing));
+                    assert!(matches!(&files[2].status, GeoFileStatus::Unavailable));
+                }
+                _ => {
+                    assert!(decoded.proxies.value.is_none());
+                    assert!(decoded.proxy_providers.value.is_none());
+                    assert!(decoded.tested.is_empty());
+                }
+            }
+        }
     }
-    if selection.is_none() && mode.is_none() && !test {
-        return;
+
+    #[test]
+    fn commands_round_trip() {
+        let commands = vec![
+            Command::Start,
+            Command::Stop,
+            Command::Download,
+            Command::Select(Selection::Choose {
+                group: "G".into(),
+                member: "M".into(),
+            }),
+            Command::Select(Selection::Automatic { group: "G".into() }),
+            Command::SwitchMode(RoutingMode::Global),
+            Command::Test,
+            Command::ClearLogs,
+            Command::SetGithubProxy(GithubProxy::ProxyCc),
+        ];
+        let bytes = serde_json::to_vec(&commands).unwrap();
+        let decoded: Vec<Command> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.len(), commands.len());
     }
-    managed.source.update(|data| {
-        if let Some(selection) = selection {
-            if !data.switching && managed.select.try_send(selection).is_ok() {
-                data.switching = true;
-                data.switch_result = None;
-            } else {
-                data.switch_result = Some(Err(i18n::get("bclash.proxies.request_failed").into()));
-            }
-        }
-        if let Some(mode) = mode {
-            if !data.changing_mode && managed.mode.try_send(mode).is_ok() {
-                data.changing_mode = true;
-                data.mode_error = None;
-            } else {
-                data.mode_error = Some(i18n::get("bclash.mode.request_failed").into());
-            }
-        }
-        if test {
-            if data.testing.is_none() && managed.test.try_send(TestRequest).is_ok() {
-                data.test_error = None;
-                data.testing = Some(Default::default());
-            } else {
-                data.test_error = Some(i18n::get("bclash.proxies.test_request_failed").into());
-            }
-        }
-    });
 }
