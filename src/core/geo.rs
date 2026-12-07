@@ -21,6 +21,7 @@ const GEOIP_MMDB: &[&str] = &["geoip.metadb", "Country.mmdb", "geoip.db"];
 const ASN: &[&str] = &["ASN.mmdb"];
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(serde::Serialize))]
 #[serde(rename_all = "kebab-case")]
 pub struct GeoConfig {
     pub geo_auto_update: Option<bool>,
@@ -28,17 +29,20 @@ pub struct GeoConfig {
     geodata_mode: Option<bool>,
 }
 
+#[cfg_attr(windows, derive(serde::Serialize, Deserialize))]
 pub struct GeoResources {
     pub config: GeoConfig,
     pub files: Result<[GeoFile; 3], String>,
 }
 
+#[cfg_attr(windows, derive(serde::Serialize, Deserialize))]
 pub struct GeoFile {
-    pub label: &'static str,
+    pub label: String,
     pub name: String,
     pub status: GeoFileStatus,
 }
 
+#[cfg_attr(windows, derive(serde::Serialize, Deserialize))]
 pub enum GeoFileStatus {
     Present(Option<SystemTime>),
     Missing,
@@ -57,7 +61,7 @@ pub fn resources(work: &Path, config: GeoConfig) -> GeoResources {
                     _ => GeoFileStatus::Unavailable,
                 };
                 GeoFile {
-                    label,
+                    label: label.to_owned(),
                     name: path
                         .file_name()
                         .expect("GEO database path has a file name")

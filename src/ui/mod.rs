@@ -64,7 +64,8 @@ impl WindowFrame {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-enum Page {
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
+pub(crate) enum Page {
     #[default]
     Proxies,
     Rules,
@@ -111,15 +112,17 @@ impl Page {
 }
 
 #[derive(Default)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowState {
     page: Page,
     return_page: Page,
     pages: Pages,
     options: Options,
     revision: u64,
-    restored_size: Option<Vec2>,
-    restored_position: Option<egui::Pos2>,
+    restored_size: Option<[f32; 2]>,
+    restored_position: Option<[f32; 2]>,
     maximized: Option<bool>,
+    #[cfg_attr(windows, serde(skip))]
     close_to_tray: bool,
 }
 
@@ -128,17 +131,14 @@ impl WindowState {
         &mut self,
         managed: &Managed,
         preferences: &mut Preferences,
-        tray: Option<&desktop::Tray>,
+        host: Option<&desktop::WindowHost>,
         startup_error: Option<String>,
     ) -> Result<bool, Box<dyn Error>> {
         self.close_to_tray = false;
         let saved = &preferences.values;
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/logo.png"))?;
         let mut viewport = egui::ViewportBuilder::default()
-            .with_inner_size(
-                self.restored_size
-                    .unwrap_or_else(|| saved.initial_size().into()),
-            )
+            .with_inner_size(self.restored_size.unwrap_or_else(|| saved.initial_size()))
             .with_maximized(
                 self.maximized
                     .unwrap_or(saved.remember_window && saved.window_maximized),
@@ -162,7 +162,7 @@ impl WindowState {
                     managed,
                     preferences,
                     self,
-                    tray,
+                    host,
                     icon,
                     startup_error,
                 )))
@@ -176,7 +176,7 @@ struct App<'a> {
     managed: &'a Managed,
     preferences: &'a mut Preferences,
     state: &'a mut WindowState,
-    tray: Option<&'a desktop::Tray>,
+    host: Option<&'a desktop::WindowHost>,
     hit_test: Option<desktop::HitTest>,
     _repaint: Arc<egui::Context>,
     logo: TextureHandle,
@@ -194,7 +194,7 @@ impl<'a> App<'a> {
         managed: &'a Managed,
         preferences: &'a mut Preferences,
         state: &'a mut WindowState,
-        tray: Option<&'a desktop::Tray>,
+        host: Option<&'a desktop::WindowHost>,
         icon: IconData,
         startup_error: Option<String>,
     ) -> Self {
@@ -206,16 +206,16 @@ impl<'a> App<'a> {
         #[cfg(windows)]
         set_window_corners(cc, saved.system_frame);
         state.options.reset_transition();
-        let tray_error = tray.and_then(desktop::Tray::take_error);
-        if let Some(error) = startup_error.or_else(|| tray_error.map(|error| error.to_string())) {
+        if let Some(error) = startup_error {
             if state.page != Page::Options {
                 state.return_page = state.page;
                 state.page = Page::Options;
             }
             state.options.open_desktop_error(error);
         }
-        if let Some(tray) = tray {
-            tray.attach(cc);
+        if let Some(host) = host {
+            host.attach(cc);
+            host.page(state.page);
         }
         let logo = cc.egui_ctx.load_texture(
             "B Clash",
@@ -240,7 +240,7 @@ impl<'a> App<'a> {
             managed,
             preferences,
             state,
-            tray,
+            host,
             hit_test: desktop::HitTest::new(cc),
             _repaint: repaint,
             logo,
@@ -262,6 +262,9 @@ impl<'a> App<'a> {
             self.state.options.enter(core_options);
         }
         self.state.page = page;
+        if let Some(host) = self.host {
+            host.page(page);
+        }
         self.transition.start(ctx);
         egui::Popup::close_all(ctx);
     }
@@ -477,10 +480,14 @@ impl eframe::App for App<'_> {
         let previous = self.preferences.values.clone();
         let palette = self.palette;
         let viewport = ctx.input(|input| input.viewport().clone());
-        if let Some(error) = self.tray.and_then(desktop::Tray::take_error) {
-            self.state
-                .options
-                .set_desktop_error(Some(error.to_string()));
+        if let Some(host) = self.host {
+            if host.disconnected() {
+                self.exiting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            if let Some(error) = host.take_error() {
+                self.state.options.set_desktop_error(error);
+            }
         }
         let maximized = viewport.maximized.unwrap_or(false);
         let minimized = viewport.minimized.unwrap_or(false);
@@ -511,6 +518,13 @@ impl eframe::App for App<'_> {
         let dashboard = self.managed.dashboard.clone();
         let drag_regions = {
             let mut data = dashboard.lock().expect("Dashboard lock poisoned");
+            let previous_filter = data.log_filter;
+            let had_logs = data
+                .logs
+                .value
+                .as_ref()
+                .is_some_and(|logs| !logs.is_empty());
+            let had_switch_error = matches!(data.switch_result, Some(Err(_)));
             self.owns_instance = data.owns_instance;
             if self.state.revision != data.revision {
                 self.state.revision = data.revision;
@@ -531,6 +545,17 @@ impl eframe::App for App<'_> {
                 TOAST_BOTTOM
             };
             show_toasts(ctx, &mut data, toast_bottom);
+            if let Some(host) = self.host {
+                if previous_filter != data.log_filter {
+                    host.filter(data.log_filter);
+                }
+                if had_logs && data.logs.value.as_ref().is_some_and(|logs| logs.is_empty()) {
+                    host.clear_logs();
+                }
+                if had_switch_error && data.switch_result.is_none() && !data.switching {
+                    host.clear_switch_error();
+                }
+            }
             [sidebar_caption, title_caption]
         };
         if self.preferences.values.github_proxy != previous.github_proxy {
@@ -549,12 +574,13 @@ impl eframe::App for App<'_> {
             self.state.maximized = Some(maximized);
             if !maximized {
                 if let Some(size) = normal_size {
-                    self.state.restored_size = Some(size);
+                    self.state.restored_size = Some([size.x, size.y]);
                 }
                 self.state.restored_position = viewport
                     .outer_rect
                     .map(|rect| rect.min * zoom)
-                    .filter(|position| position.is_finite());
+                    .filter(|position| position.is_finite())
+                    .map(|position| [position.x, position.y]);
             }
         }
         if !values.remember_window {
@@ -587,13 +613,9 @@ impl eframe::App for App<'_> {
             ctx.request_repaint();
         }
         if values.uses_tray() != previous.uses_tray()
-            && let Some(tray) = self.tray
+            && let Some(host) = self.host
         {
-            self.state.options.set_desktop_error(
-                tray.set_enabled(values.uses_tray())
-                    .err()
-                    .map(|e| e.to_string()),
-            );
+            host.set_tray_enabled(values.uses_tray());
         }
         if desktop::SUPPORTED
             && values.auto_elevate
@@ -606,9 +628,7 @@ impl eframe::App for App<'_> {
             self.state.close_to_tray = self.preferences.values.close_behavior
                 == CloseBehavior::Tray
                 && !self.exiting
-                && self
-                    .tray
-                    .is_some_and(|tray| tray.is_enabled() && !tray.exit_requested());
+                && self.host.is_some();
             self.preferences.flush(self.owns_instance);
         } else if let Some(after) = self.preferences.schedule_save(previous, self.owns_instance) {
             ctx.request_repaint_after(after);
@@ -815,9 +835,6 @@ fn routing_mode_control(
 
 impl Drop for App<'_> {
     fn drop(&mut self) {
-        if let Some(tray) = self.tray {
-            tray.detach();
-        }
         self.preferences.flush(self.owns_instance);
     }
 }

@@ -29,6 +29,7 @@ const CARD_HEIGHT: f32 = 64.0;
 const CARD_GAP: f32 = 8.0;
 
 #[derive(Default)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Proxies {
     group: String,
     search: String,

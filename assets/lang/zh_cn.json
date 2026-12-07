@@ -253,6 +253,7 @@
     "bclash.tray.register_failed": "无法注册托盘窗口回调",
     "bclash.tray.add_failed": "无法添加系统托盘图标",
     "bclash.desktop.tray_init": "无法初始化系统托盘（%s）",
+    "bclash.desktop.window_failed": "界面进程未正常结束（%s）",
     "bclash.desktop.elevation_cancelled": "已取消管理员权限请求",
     "bclash.desktop.elevation_failed": "无法以管理员身份启动（%s）",
     "bclash.desktop.autostart_too_long": "启动命令路径过长",

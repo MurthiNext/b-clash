@@ -13,6 +13,7 @@ pub const TOAST_LIMIT: usize = 3;
 pub const GLOBAL_GROUP: &str = "GLOBAL";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(windows, derive(Serialize, Deserialize))]
 pub enum ToastKind {
     Info,
     Success,
@@ -30,15 +31,34 @@ impl ToastKind {
 }
 
 #[derive(Clone)]
+#[cfg_attr(windows, derive(Serialize, Deserialize))]
 pub struct Toast {
     pub id: u64,
     pub kind: ToastKind,
     pub text: String,
+    #[cfg_attr(windows, serde(with = "toast_time"))]
     pub created: Instant,
     pub duration: Duration,
     pub shown_y: Option<f32>,
 }
 
+#[cfg(windows)]
+mod toast_time {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(instant: &Instant, serializer: S) -> Result<S::Ok, S::Error> {
+        instant.elapsed().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Instant, D::Error> {
+        let elapsed = Duration::deserialize(deserializer)?;
+        let now = Instant::now();
+        Ok(now.checked_sub(elapsed).unwrap_or(now))
+    }
+}
+
+#[cfg_attr(windows, derive(Serialize, Deserialize))]
 pub struct Feed<T> {
     pub value: Option<T>,
     pub error: Option<String>,
@@ -66,6 +86,7 @@ impl<T> Feed<T> {
 }
 
 #[derive(Default)]
+#[cfg_attr(windows, derive(Deserialize), serde(default))]
 pub struct Dashboard {
     pub core: CoreStatus,
     pub revision: u64,
@@ -79,6 +100,7 @@ pub struct Dashboard {
     pub proxy_update_intervals: BTreeMap<String, i64>,
     pub rule_update_intervals: BTreeMap<String, i64>,
     pub proxies: Feed<Catalog>,
+    #[cfg_attr(windows, serde(deserialize_with = "read_provider_feed"))]
     pub proxy_providers: Feed<ProxyProviders>,
     pub rule_providers: Feed<RuleProviders>,
     pub geo: Feed<GeoResources>,
@@ -99,6 +121,7 @@ pub struct Dashboard {
 }
 
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(windows, derive(Serialize, Deserialize))]
 pub struct TestProgress {
     pub total: usize,
     pub done: usize,
@@ -139,6 +162,7 @@ impl RoutingMode {
 }
 
 #[derive(Clone, Default)]
+#[cfg_attr(windows, derive(Serialize, Deserialize))]
 pub enum CoreStatus {
     #[default]
     Preparing,
@@ -161,32 +185,56 @@ pub enum CoreStatus {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 pub struct Version {
     pub version: String,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 pub struct Catalog {
     pub proxies: BTreeMap<String, Proxy>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 pub struct ConfiguredGroup {
     pub name: String,
     pub icon: Option<String>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(from = "ProxyProvidersResponse")]
 pub struct ProxyProviders {
     by_name: BTreeMap<String, ProviderEntry>,
     pub resources: BTreeMap<String, ProxyProviderResource>,
 }
 
+#[cfg_attr(windows, derive(Serialize, Deserialize))]
 struct ProviderEntry {
     provider: String,
     test_url: Option<String>,
     proxy: Option<Proxy>,
+}
+
+#[cfg(windows)]
+fn read_provider_feed<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Feed<ProxyProviders>, D::Error> {
+    #[derive(Deserialize)]
+    struct ProviderSnapshot {
+        by_name: BTreeMap<String, ProviderEntry>,
+        resources: BTreeMap<String, ProxyProviderResource>,
+    }
+    let feed = Feed::<ProviderSnapshot>::deserialize(deserializer)?;
+    Ok(Feed {
+        value: feed.value.map(|data| ProxyProviders {
+            by_name: data.by_name,
+            resources: data.resources,
+        }),
+        error: feed.error,
+    })
 }
 
 impl ProxyProviders {
@@ -256,12 +304,14 @@ impl From<ProxyProvidersResponse> for ProxyProviders {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderResource {
     pub vehicle_type: String,
     pub updated_at: Option<String>,
 }
 
+#[cfg_attr(windows, derive(Serialize, Deserialize))]
 pub struct ProxyProviderResource {
     pub source: ProviderResource,
     pub proxy_count: usize,
@@ -269,6 +319,7 @@ pub struct ProxyProviderResource {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(rename_all = "PascalCase")]
 pub struct SubscriptionInfo {
     #[serde(alias = "upload")]
@@ -288,11 +339,13 @@ impl SubscriptionInfo {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 pub struct RuleProviders {
     pub providers: BTreeMap<String, RuleProvider>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct RuleProvider {
     #[serde(flatten)]
@@ -301,6 +354,7 @@ pub struct RuleProvider {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(default, rename_all = "camelCase")]
 pub struct Proxy {
     name: String,
@@ -364,22 +418,26 @@ impl Proxy {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 pub struct Health {
     alive: bool,
     history: Vec<Delay>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 pub struct Delay {
     delay: u16,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 pub struct Rules {
     pub rules: Vec<Rule>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 pub struct Rule {
     #[serde(rename = "type")]
     pub kind: String,
@@ -389,6 +447,7 @@ pub struct Rule {
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(default, rename_all = "camelCase")]
 pub struct RuleExtra {
     pub disabled: bool,
@@ -396,6 +455,7 @@ pub struct RuleExtra {
 }
 
 #[derive(Clone, Copy, Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Traffic {
     pub up: u64,
@@ -405,6 +465,7 @@ pub struct Traffic {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 pub struct Log {
     #[serde(default)]
     pub time: String,
@@ -421,6 +482,7 @@ impl Log {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(windows, derive(Serialize, Deserialize))]
 pub enum LogLevel {
     Debug,
     #[default]
@@ -451,6 +513,7 @@ impl LogLevel {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Connections {
     pub upload_total: u64,
@@ -460,6 +523,7 @@ pub struct Connections {
 }
 
 #[derive(Clone, Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
     pub id: String,
@@ -494,6 +558,7 @@ impl Connection {
 }
 
 #[derive(Clone, Default, Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(default, rename_all = "camelCase")]
 pub struct Metadata {
     pub network: String,

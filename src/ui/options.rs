@@ -21,6 +21,7 @@ const ROW_HEIGHT: f32 = 40.0;
 const SELECT_WIDTH: f32 = 180.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 enum Section {
     #[default]
     General,
@@ -137,16 +138,20 @@ impl Entry {
 }
 
 #[derive(Default)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub struct Options {
     section: Section,
     query: String,
+    #[cfg_attr(windows, serde(skip))]
     transition: Transition,
+    #[cfg_attr(windows, serde(skip))]
     reveal: Option<Reveal>,
     error: Option<String>,
     general: General,
 }
 
 #[derive(Default)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 struct General {
     autostart: Option<bool>,
     error: Option<String>,

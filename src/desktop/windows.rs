@@ -1,5 +1,6 @@
 mod hit_test;
 mod tray;
+mod window_process;
 
 use std::{
     ffi::OsString,
@@ -43,7 +44,10 @@ use windows_sys::{
     w,
 };
 
-pub use {hit_test::HitTest, tray::Tray};
+pub use {
+    hit_test::HitTest,
+    window_process::{WINDOW_CHILD_ARG, WindowHost, run_tray, run_window_child},
+};
 
 use crate::i18n;
 

@@ -13,11 +13,11 @@ use windows_sys::{
             WindowsAndMessaging::{
                 AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW,
                 DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-                IDI_APPLICATION, IsIconic, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW,
-                PostMessageW, RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow,
-                TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-                WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_PAINT,
-                WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP,
+                GetWindowThreadProcessId, IDI_APPLICATION, IsIconic, LoadIconW, MF_SEPARATOR,
+                MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW, RegisterWindowMessageW, SW_RESTORE,
+                SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION,
+                WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -43,7 +43,7 @@ pub struct Tray {
 
 struct State {
     icon: NOTIFYICONDATAW,
-    window: Cell<HWND>,
+    window: Cell<Option<(HWND, u32)>>,
     command: Cell<Option<Command>>,
     error: Cell<Option<io::Error>>,
     menu_open: Cell<bool>,
@@ -101,7 +101,7 @@ impl Tray {
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let state = Box::new(State {
             icon,
-            window: Cell::new(ptr::null_mut()),
+            window: Cell::new(None),
             command: Cell::new(None),
             error: Cell::new(None),
             menu_open: Cell::new(false),
@@ -144,14 +144,15 @@ impl Tray {
         self.state.registered.get()
     }
 
-    pub fn attach(&self, window: &eframe::CreationContext<'_>) {
-        self.state
-            .window
-            .set(super::window_handle(window).unwrap_or_default());
+    pub fn attach(&self, handle: usize, process: u32) {
+        self.state.window.set(Some((handle as HWND, process)));
+        if self.exit_requested() {
+            self.state.exit();
+        }
     }
 
     pub fn detach(&self) {
-        self.state.window.set(ptr::null_mut());
+        self.state.window.set(None);
     }
 
     pub fn exit_requested(&self) -> bool {
@@ -163,21 +164,38 @@ impl Tray {
     }
 
     pub fn wait_for_open(&self) -> io::Result<bool> {
-        let mut message = MSG::default();
         loop {
             if let Some(command) = self.state.command.take() {
                 return Ok(command == Command::Open);
             }
-            match unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } {
-                -1 => return Err(io::Error::last_os_error()),
-                0 => return Ok(false),
-                _ => unsafe {
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                },
+            if !self.dispatch()? {
+                return Ok(false);
             }
         }
     }
+
+    pub fn dispatch(&self) -> io::Result<bool> {
+        let mut message = MSG::default();
+        match unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } {
+            -1 => Err(io::Error::last_os_error()),
+            0 => Ok(false),
+            _ => {
+                unsafe {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    pub fn wake_handle(&self) -> usize {
+        self.state.icon.hWnd as usize
+    }
+}
+
+pub(super) fn wake(handle: usize) {
+    unsafe { PostMessageW(handle as HWND, WM_NULL, 0, 0) };
 }
 
 impl Drop for Tray {
@@ -192,6 +210,19 @@ impl Drop for Tray {
 }
 
 impl State {
+    fn window(&self) -> HWND {
+        let Some((window, process)) = self.window.get() else {
+            return ptr::null_mut();
+        };
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(window, &mut owner) };
+        if owner == process {
+            window
+        } else {
+            ptr::null_mut()
+        }
+    }
+
     fn add(&self) -> io::Result<()> {
         if !self.registered.get() {
             if unsafe { Shell_NotifyIconW(NIM_ADD, &self.icon) } == 0 {
@@ -213,7 +244,7 @@ impl State {
         if self.command.get() == Some(Command::Exit) {
             return;
         }
-        let window = self.window.get();
+        let window = self.window();
         if window.is_null() {
             self.command.set(Some(Command::Open));
             unsafe { PostMessageW(self.icon.hWnd, WM_NULL, 0, 0) };
@@ -229,7 +260,7 @@ impl State {
 
     fn exit(&self) {
         self.command.set(Some(Command::Exit));
-        let window = self.window.get();
+        let window = self.window();
         if window.is_null() {
             unsafe { PostMessageW(self.icon.hWnd, WM_NULL, 0, 0) };
         } else {
@@ -261,10 +292,8 @@ impl State {
             && let Err(error) = self.add()
         {
             self.error.set(Some(error));
-            if self.window.get().is_null() {
+            if self.window().is_null() {
                 self.open();
-            } else {
-                unsafe { PostMessageW(self.window.get(), WM_PAINT, 0, 0) };
             }
         }
     }

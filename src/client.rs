@@ -32,6 +32,7 @@ use crate::{
     traffic::TrafficRecorder,
 };
 
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub enum Selection {
     Choose { group: String, member: String },
     Automatic { group: String },
@@ -43,14 +44,23 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 const TEST_CONCURRENCY: usize = 12;
 const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 
+#[derive(Clone)]
 pub struct Source {
     pub dashboard: Arc<Mutex<Dashboard>>,
     pub repaint: Arc<Mutex<Weak<egui::Context>>>,
+    #[cfg(windows)]
+    pub updates: Arc<AtomicU64>,
 }
 
 impl Source {
     pub fn update(&self, update: impl FnOnce(&mut Dashboard)) {
         update(&mut self.dashboard.lock().expect("Dashboard lock poisoned"));
+        #[cfg(windows)]
+        self.updates.fetch_add(1, Ordering::Relaxed);
+        self.repaint();
+    }
+
+    pub fn repaint(&self) {
         let window = self
             .repaint
             .lock()

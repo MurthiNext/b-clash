@@ -18,6 +18,7 @@ use super::{
 };
 
 #[derive(Default)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub struct Pages {
     pub(super) proxies: Proxies,
     rule_search: String,
@@ -474,6 +475,7 @@ impl Pages {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 enum TrafficGroup {
     #[default]
     Processes,
@@ -730,6 +732,7 @@ fn connection_detail(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 enum LogFilter {
     All,
     Level(LogLevel),

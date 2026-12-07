@@ -94,6 +94,7 @@ impl Paths {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub enum Action {
     Start,
     Stop,
@@ -109,21 +110,44 @@ pub struct Managed {
     control: Option<mpsc::Sender<Action>>,
     supervisor: Option<JoinHandle<()>>,
     proxy: Arc<AtomicU8>,
-    repaint: Arc<Mutex<Weak<egui::Context>>>,
+    pub(crate) source: Source,
     runtime: Runtime,
+}
+
+pub(crate) struct Commands {
+    pub actions: mpsc::Receiver<Action>,
+    pub selections: mpsc::Receiver<Selection>,
+    pub modes: mpsc::Receiver<RoutingMode>,
+    pub tests: mpsc::Receiver<TestRequest>,
 }
 
 impl Managed {
     pub fn new(paths: Paths, proxy: GithubProxy) -> io::Result<Self> {
+        let (mut managed, commands) = Self::channels(paths, proxy)?;
+        let supervisor = managed.runtime.spawn(supervise(
+            managed.paths.clone(),
+            managed.source.clone(),
+            commands.actions,
+            commands.selections,
+            commands.modes,
+            commands.tests,
+            managed.proxy.clone(),
+        ));
+        managed.supervisor = Some(supervisor);
+        Ok(managed)
+    }
+
+    pub(crate) fn channels(paths: Paths, proxy: GithubProxy) -> io::Result<(Self, Commands)> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()?;
         let dashboard = Arc::new(Mutex::new(Dashboard::default()));
-        let repaint = Arc::new(Mutex::new(Weak::new()));
         let source = Source {
             dashboard: dashboard.clone(),
-            repaint: repaint.clone(),
+            repaint: Arc::new(Mutex::new(Weak::new())),
+            #[cfg(windows)]
+            updates: Arc::default(),
         };
         let paths = Arc::new(paths);
         let (control, actions) = mpsc::channel(1);
@@ -131,32 +155,31 @@ impl Managed {
         let (mode, modes) = mpsc::channel(1);
         let (test, tests) = mpsc::channel(1);
         let proxy = Arc::new(AtomicU8::new(proxy.code()));
-        let supervisor = runtime.spawn(supervise(
-            paths.clone(),
-            source,
-            actions,
-            selections,
-            modes,
-            tests,
-            proxy.clone(),
-        ));
-        Ok(Self {
-            paths,
-            dashboard,
-            select,
-            mode,
-            test,
-            control: Some(control),
-            supervisor: Some(supervisor),
-            proxy,
-            repaint,
-            runtime,
-        })
+        Ok((
+            Self {
+                paths,
+                dashboard,
+                select,
+                mode,
+                test,
+                control: Some(control),
+                supervisor: None,
+                proxy,
+                source,
+                runtime,
+            },
+            Commands {
+                actions,
+                selections,
+                modes,
+                tests,
+            },
+        ))
     }
 
     pub fn attach_window(&self, ctx: &egui::Context) -> Arc<egui::Context> {
         let ctx = Arc::new(ctx.clone());
-        *self.repaint.lock().expect("Repaint lock poisoned") = Arc::downgrade(&ctx);
+        *self.source.repaint.lock().expect("Repaint lock poisoned") = Arc::downgrade(&ctx);
         ctx
     }
 
@@ -168,6 +191,11 @@ impl Managed {
 
     pub fn set_github_proxy(&self, proxy: GithubProxy) {
         self.proxy.store(proxy.code(), Ordering::Relaxed);
+    }
+
+    #[cfg(windows)]
+    pub fn github_proxy(&self) -> GithubProxy {
+        GithubProxy::from_code(self.proxy.load(Ordering::Relaxed))
     }
 
     pub fn runtime_handle(&self) -> &Handle {

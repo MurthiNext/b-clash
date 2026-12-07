@@ -113,7 +113,7 @@ fn geo_section(ui: &mut Ui, colors: Palette, data: &Dashboard) {
             }
         };
         for (index, file) in files.iter().enumerate() {
-            row_title(ui, index, file.label);
+            row_title(ui, index, &file.label);
             caption(ui, &file.name, colors);
             let (status, color) = match file.status {
                 GeoFileStatus::Present(Some(modified)) => {

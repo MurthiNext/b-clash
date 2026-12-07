@@ -2,7 +2,8 @@
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    HitTest, Tray, autostart_enabled, is_elevated, request_elevation, set_autostart,
+    HitTest, WINDOW_CHILD_ARG, WindowHost, autostart_enabled, is_elevated, request_elevation,
+    run_tray, run_window_child, set_autostart,
 };
 
 use crate::i18n;
@@ -25,35 +26,27 @@ pub fn launch_context() -> std::io::Result<(std::path::PathBuf, bool)> {
 mod unsupported {
     use std::{io, path::Path};
 
-    pub struct Tray;
+    pub struct WindowHost;
 
-    impl Tray {
-        pub fn new() -> io::Result<Self> {
-            Err(io::ErrorKind::Unsupported.into())
-        }
-
-        pub fn set_enabled(&self, _: bool) -> io::Result<()> {
-            Ok(())
-        }
-
-        pub fn is_enabled(&self) -> bool {
-            false
-        }
-
+    impl WindowHost {
         pub fn attach(&self, _: &eframe::CreationContext<'_>) {}
 
-        pub fn detach(&self) {}
+        pub fn page(&self, _: crate::ui::Page) {}
 
-        pub fn exit_requested(&self) -> bool {
+        pub fn filter(&self, _: Option<crate::model::LogLevel>) {}
+
+        pub fn clear_logs(&self) {}
+
+        pub fn clear_switch_error(&self) {}
+
+        pub fn set_tray_enabled(&self, _: bool) {}
+
+        pub fn disconnected(&self) -> bool {
             false
         }
 
-        pub fn take_error(&self) -> Option<io::Error> {
+        pub fn take_error(&self) -> Option<Option<String>> {
             None
-        }
-
-        pub fn wait_for_open(&self) -> io::Result<bool> {
-            Ok(false)
         }
     }
 
