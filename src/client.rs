@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -45,13 +45,20 @@ const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 
 pub struct Source {
     pub dashboard: Arc<Mutex<Dashboard>>,
-    pub ctx: egui::Context,
+    pub repaint: Arc<Mutex<Weak<egui::Context>>>,
 }
 
 impl Source {
     pub fn update(&self, update: impl FnOnce(&mut Dashboard)) {
         update(&mut self.dashboard.lock().expect("Dashboard lock poisoned"));
-        self.ctx.request_repaint();
+        let window = self
+            .repaint
+            .lock()
+            .expect("Repaint lock poisoned")
+            .upgrade();
+        if let Some(window) = window {
+            window.request_repaint();
+        }
     }
 
     pub fn notify(&self, kind: ToastKind, text: impl Into<String>) {

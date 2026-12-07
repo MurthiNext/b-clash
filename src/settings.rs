@@ -179,6 +179,10 @@ impl Default for Settings {
 impl Settings {
     pub const ZOOMS: [u16; 6] = [75, 100, 125, 150, 175, 200];
 
+    pub fn uses_tray(&self) -> bool {
+        self.start_hidden || self.close_behavior == CloseBehavior::Tray
+    }
+
     pub fn scale(&self) -> f32 {
         f32::from(self.zoom) / 100.0
     }

@@ -162,10 +162,20 @@ impl Options {
         self.general.error = error;
     }
 
+    pub(super) fn open_desktop_error(&mut self, error: String) {
+        self.enter(false);
+        self.section = Section::General;
+        self.set_desktop_error(Some(error));
+    }
+
+    pub(super) fn reset_transition(&mut self) {
+        self.transition = Transition::default();
+        self.reveal = None;
+    }
+
     pub fn enter(&mut self, core: bool) {
         self.query.clear();
-        self.reveal = None;
-        self.transition = Transition::default();
+        self.reset_transition();
         if core {
             self.section = Section::Core;
         }

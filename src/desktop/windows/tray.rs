@@ -1,16 +1,9 @@
-use std::{
-    cell::{Cell, RefCell},
-    io,
-    mem::size_of,
-    ptr,
-};
+use std::{cell::Cell, io, mem::size_of, ptr};
 
-use eframe::egui::{self, Rect, ViewportCommand};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::ScreenToClient,
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
         UI::{
             Shell::{
                 DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
@@ -19,65 +12,82 @@ use windows_sys::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW,
-                DestroyMenu, DestroyWindow, GetClientRect, GetCursorPos, HICON, HTBOTTOM,
-                HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-                HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IsIconic, IsZoomed,
-                LoadIconW, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW, PostMessageW,
-                RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_SHOWWINDOW, SendMessageW,
-                SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-                TrackPopupMenu, WINDOWPOS, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_GETICON,
-                WM_LBUTTONUP, WM_NCDESTROY, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_RBUTTONUP,
-                WM_WINDOWPOSCHANGING, WS_EX_TOOLWINDOW, WS_POPUP,
+                DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+                IDI_APPLICATION, IsIconic, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW,
+                PostMessageW, RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow,
+                TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+                WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_PAINT,
+                WM_RBUTTONUP, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
     w,
 };
 
-use crate::{desktop::WINDOW_RESIZE_GRIP, i18n};
+use crate::i18n;
 
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SUBCLASS_ID: usize = 1;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
+const APP_ICON: *const u16 = 1 as _;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Open,
+    Exit,
+}
 
 pub struct Tray {
     state: Box<State>,
 }
 
-struct FrameRegions {
-    caption: [Rect; 2],
-    overlays: Vec<Rect>,
-    pixels_per_point: f32,
-}
-
 struct State {
-    ctx: egui::Context,
     icon: NOTIFYICONDATAW,
-    menu_window: Cell<HWND>,
+    window: Cell<HWND>,
+    command: Cell<Option<Command>>,
+    error: Cell<Option<io::Error>>,
     menu_open: Cell<bool>,
-    drag_regions: RefCell<Option<FrameRegions>>,
     taskbar_created: u32,
     wanted: Cell<bool>,
     registered: Cell<bool>,
-    hidden: Cell<bool>,
-    alive: Cell<bool>,
-    quitting: Cell<bool>,
 }
 
 impl Tray {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> io::Result<Self> {
-        let handle = cc.window_handle().map_err(io::Error::other)?;
-        let RawWindowHandle::Win32(window) = handle.as_raw() else {
-            return Err(io::ErrorKind::Unsupported.into());
+    pub fn new() -> io::Result<Self> {
+        let instance = unsafe { GetModuleHandleW(ptr::null()) };
+        // 隐藏的顶层窗口既能接收 Explorer 广播，也能作为托盘菜单的所有者。
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("B Clash tray"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                instance,
+                ptr::null(),
+            )
         };
-        let hwnd = window.hwnd.get() as HWND;
+        if hwnd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+
+        let custom_icon = unsafe { LoadIconW(instance, APP_ICON) };
         let mut icon = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
             uCallbackMessage: TRAY_MESSAGE,
-            hIcon: window_icon(hwnd),
+            hIcon: if custom_icon.is_null() {
+                unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) }
+            } else {
+                custom_icon
+            },
             ..Default::default()
         };
         for (slot, ch) in icon
@@ -90,17 +100,14 @@ impl Tray {
         icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let state = Box::new(State {
-            ctx: cc.egui_ctx.clone(),
             icon,
-            menu_window: Cell::new(ptr::null_mut()),
+            window: Cell::new(ptr::null_mut()),
+            command: Cell::new(None),
+            error: Cell::new(None),
             menu_open: Cell::new(false),
-            drag_regions: RefCell::new(None),
             taskbar_created,
             wanted: Cell::new(false),
             registered: Cell::new(false),
-            hidden: Cell::new(false),
-            alive: Cell::new(true),
-            quitting: Cell::new(false),
         });
         if unsafe {
             SetWindowSubclass(
@@ -111,6 +118,7 @@ impl Tray {
             )
         } == 0
         {
+            unsafe { DestroyWindow(hwnd) };
             return Err(io::Error::other(i18n::get("bclash.tray.register_failed")));
         }
         unsafe {
@@ -132,62 +140,53 @@ impl Tray {
         }
     }
 
-    pub fn is_hidden(&self) -> bool {
-        self.state.hidden.get()
+    pub fn is_enabled(&self) -> bool {
+        self.state.registered.get()
     }
 
-    pub fn hide(&self) -> bool {
-        if !self.state.registered.get() {
-            return false;
-        }
-        self.state.hidden.set(true);
-        unsafe { ShowWindow(self.state.icon.hWnd, SW_HIDE) };
-        self.state.sync_visible(false);
-        true
+    pub fn attach(&self, window: &eframe::CreationContext<'_>) {
+        self.state
+            .window
+            .set(super::window_handle(window).unwrap_or_default());
+    }
+
+    pub fn detach(&self) {
+        self.state.window.set(ptr::null_mut());
     }
 
     pub fn exit_requested(&self) -> bool {
-        self.state.quitting.get()
+        self.state.command.get() == Some(Command::Exit)
     }
 
-    pub fn set_drag_regions(&self, caption: Option<[Rect; 2]>) {
-        let ctx = &self.state.ctx;
-        self.state.drag_regions.replace(caption.map(|caption| {
-            // 菜单打开时，先让客户端收到点击以便关闭菜单。
-            let caption = if egui::Popup::is_any_open(ctx) {
-                [Rect::NOTHING; 2]
-            } else {
-                caption
-            };
-            let layers = ctx.memory(|memory| memory.areas().visible_layer_ids());
-            let overlays = layers
-                .into_iter()
-                .filter(|layer| layer.order > egui::Order::Background)
-                .filter_map(|layer| {
-                    let area = egui::AreaState::load(ctx, layer.id)?;
-                    let rect = area.rect();
-                    (area.interactable && caption.iter().any(|region| region.intersects(rect)))
-                        .then_some(rect)
-                })
-                .collect();
-            FrameRegions {
-                caption,
-                overlays,
-                pixels_per_point: ctx.pixels_per_point(),
+    pub fn take_error(&self) -> Option<io::Error> {
+        self.state.error.take()
+    }
+
+    pub fn wait_for_open(&self) -> io::Result<bool> {
+        let mut message = MSG::default();
+        loop {
+            if let Some(command) = self.state.command.take() {
+                return Ok(command == Command::Open);
             }
-        }));
+            match unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } {
+                -1 => return Err(io::Error::last_os_error()),
+                0 => return Ok(false),
+                _ => unsafe {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                },
+            }
+        }
     }
 }
 
 impl Drop for Tray {
     fn drop(&mut self) {
         self.state.remove();
-        if self.state.alive.get() {
-            unsafe { RemoveWindowSubclass(self.state.icon.hWnd, Some(subclass), SUBCLASS_ID) };
-        }
-        let menu_window = self.state.menu_window.get();
-        if !menu_window.is_null() {
-            unsafe { DestroyWindow(menu_window) };
+        let hwnd = self.state.icon.hWnd;
+        unsafe {
+            RemoveWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID);
+            DestroyWindow(hwnd);
         }
     }
 }
@@ -195,29 +194,6 @@ impl Drop for Tray {
 impl State {
     fn add(&self) -> io::Result<()> {
         if !self.registered.get() {
-            if self.menu_window.get().is_null() {
-                // 托盘菜单需要前台窗口；使用独立的隐藏窗口，避免激活主窗口。
-                let hwnd = unsafe {
-                    CreateWindowExW(
-                        WS_EX_TOOLWINDOW,
-                        w!("STATIC"),
-                        ptr::null(),
-                        WS_POPUP,
-                        0,
-                        0,
-                        0,
-                        0,
-                        ptr::null_mut(),
-                        ptr::null_mut(),
-                        ptr::null_mut(),
-                        ptr::null(),
-                    )
-                };
-                if hwnd.is_null() {
-                    return Err(io::Error::last_os_error());
-                }
-                self.menu_window.set(hwnd);
-            }
             if unsafe { Shell_NotifyIconW(NIM_ADD, &self.icon) } == 0 {
                 return Err(io::Error::other(i18n::get("bclash.tray.add_failed")));
             }
@@ -233,53 +209,62 @@ impl State {
         }
     }
 
-    fn show(&self) {
-        self.hidden.set(false);
-        let hwnd = self.icon.hWnd;
-        unsafe {
-            ShowWindow(
-                hwnd,
-                if IsIconic(hwnd) != 0 {
-                    SW_RESTORE
-                } else {
-                    SW_SHOW
-                },
-            );
-            SetForegroundWindow(hwnd);
+    fn open(&self) {
+        if self.command.get() == Some(Command::Exit) {
+            return;
         }
-        // 直接操作窗口句柄后必须同步 winit 的窗口状态，
-        // 否则后续 set_maximized 等操作会把窗口重新隐藏。
-        self.sync_visible(true);
-        self.ctx
-            .send_viewport_cmd(ViewportCommand::Minimized(false));
-        self.ctx.request_repaint();
+        let window = self.window.get();
+        if window.is_null() {
+            self.command.set(Some(Command::Open));
+            unsafe { PostMessageW(self.icon.hWnd, WM_NULL, 0, 0) };
+        } else {
+            unsafe {
+                if IsIconic(window) != 0 {
+                    ShowWindow(window, SW_RESTORE);
+                }
+                SetForegroundWindow(window);
+            }
+        }
     }
 
-    fn sync_visible(&self, visible: bool) {
-        self.ctx
-            .send_viewport_cmd(ViewportCommand::Visible(visible));
+    fn exit(&self) {
+        self.command.set(Some(Command::Exit));
+        let window = self.window.get();
+        if window.is_null() {
+            unsafe { PostMessageW(self.icon.hWnd, WM_NULL, 0, 0) };
+        } else {
+            unsafe {
+                PostMessageW(window, WM_CLOSE, 0, 0);
+                PostMessageW(window, WM_PAINT, 0, 0);
+            }
+        }
     }
 
     fn menu(&self) {
-        let owner = self.menu_window.get();
-        if owner.is_null() || self.menu_open.replace(true) {
+        if self.menu_open.replace(true) {
             return;
         }
-        let command = tray_menu(owner);
+        let command = tray_menu(self.icon.hWnd);
         self.menu_open.set(false);
         match command {
-            1 => self.show(),
-            2 => {
-                let hwnd = self.icon.hWnd;
-                if unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } == 0 {
-                    return;
-                }
-                self.quitting.set(true);
-                // eframe 需要重绘才能处理关闭请求，但 Windows 不会为隐藏窗口安排常规重绘。
-                unsafe { PostMessageW(hwnd, WM_PAINT, 0, 0) };
-            }
-            _ => {
-                unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &self.icon) };
+            1 => self.open(),
+            2 => self.exit(),
+            _ => unsafe {
+                Shell_NotifyIconW(NIM_SETFOCUS, &self.icon);
+            },
+        }
+    }
+
+    fn restore(&self) {
+        self.registered.set(false);
+        if self.wanted.get()
+            && let Err(error) = self.add()
+        {
+            self.error.set(Some(error));
+            if self.window.get().is_null() {
+                self.open();
+            } else {
+                unsafe { PostMessageW(self.window.get(), WM_PAINT, 0, 0) };
             }
         }
     }
@@ -290,101 +275,30 @@ unsafe extern "system" fn subclass(
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    id: usize,
+    _id: usize,
     context: usize,
 ) -> LRESULT {
     let state = unsafe { &*(context as *const State) };
     match message {
         TRAY_MESSAGE => {
-            if !state.quitting.get() {
+            if state.registered.get() && state.command.get() != Some(Command::Exit) {
                 match lparam as u32 & 0xffff {
-                    WM_LBUTTONUP | NIN_SELECT | KEY_SELECT => state.show(),
+                    WM_LBUTTONUP | NIN_SELECT | KEY_SELECT => state.open(),
                     WM_CONTEXTMENU | WM_RBUTTONUP => state.menu(),
                     _ => {}
                 }
             }
             return 0;
         }
-        WM_NCHITTEST => {
-            let hit = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-            if hit == HTCLIENT as LRESULT
-                && let Some(regions) = state.drag_regions.borrow().as_ref()
-            {
-                // 让系统直接处理标题栏和边缘，避开 winit 0.30 的拖动状态问题。
-                return frame_hit_test(hwnd, lparam, regions) as LRESULT;
-            }
-            return hit;
+        WM_CLOSE => {
+            state.exit();
+            return 0;
         }
-        WM_WINDOWPOSCHANGING if state.hidden.get() && lparam != 0 => {
-            let position = unsafe { &mut *(lparam as *mut WINDOWPOS) };
-            position.flags &= !SWP_SHOWWINDOW;
-        }
-        WM_NCDESTROY => {
-            state.remove();
-            state.alive.set(false);
-            unsafe { RemoveWindowSubclass(hwnd, Some(subclass), id) };
-        }
-        message if message == state.taskbar_created && message != 0 && state.wanted.get() => {
-            state.registered.set(false);
-            if state.add().is_err() && state.hidden.get() {
-                state.show();
-            }
-        }
+        WM_ENDSESSION if wparam != 0 => state.exit(),
+        message if message != 0 && message == state.taskbar_created => state.restore(),
         _ => {}
     }
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
-}
-
-fn frame_hit_test(hwnd: HWND, lparam: LPARAM, regions: &FrameRegions) -> u32 {
-    let mut point = POINT {
-        x: lparam as i16 as i32,
-        y: (lparam >> 16) as i16 as i32,
-    };
-    if unsafe { ScreenToClient(hwnd, &mut point) } == 0 {
-        return HTCLIENT;
-    }
-    let pos = egui::pos2(point.x as f32, point.y as f32) / regions.pixels_per_point;
-    let mut client = RECT::default();
-    if unsafe { IsZoomed(hwnd) == 0 && GetClientRect(hwnd, &mut client) != 0 } {
-        let right = client.right as f32 / regions.pixels_per_point;
-        let bottom = client.bottom as f32 / regions.pixels_per_point;
-        let edge = match (
-            pos.x < WINDOW_RESIZE_GRIP,
-            pos.x >= right - WINDOW_RESIZE_GRIP,
-            pos.y < WINDOW_RESIZE_GRIP,
-            pos.y >= bottom - WINDOW_RESIZE_GRIP,
-        ) {
-            (true, _, true, _) => HTTOPLEFT,
-            (_, true, true, _) => HTTOPRIGHT,
-            (true, _, _, true) => HTBOTTOMLEFT,
-            (_, true, _, true) => HTBOTTOMRIGHT,
-            (true, _, _, _) => HTLEFT,
-            (_, true, _, _) => HTRIGHT,
-            (_, _, true, _) => HTTOP,
-            (_, _, _, true) => HTBOTTOM,
-            _ => HTCLIENT,
-        };
-        if edge != HTCLIENT {
-            return edge;
-        }
-    }
-    if regions.caption.iter().any(|region| region.contains(pos))
-        && !regions.overlays.iter().any(|overlay| overlay.contains(pos))
-    {
-        HTCAPTION
-    } else {
-        HTCLIENT
-    }
-}
-
-fn window_icon(hwnd: HWND) -> HICON {
-    for kind in [ICON_SMALL, ICON_BIG] {
-        let icon = unsafe { SendMessageW(hwnd, WM_GETICON, kind as usize, 0) } as HICON;
-        if !icon.is_null() {
-            return icon;
-        }
-    }
-    unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) }
 }
 
 fn tray_menu(hwnd: HWND) -> i32 {

@@ -417,6 +417,7 @@ dependencies = [
  "futures-util",
  "getrandom",
  "image",
+ "memmap2",
  "nix",
  "open",
  "raw-window-handle",

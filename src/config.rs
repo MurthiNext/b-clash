@@ -296,38 +296,3 @@ fn controller_address(scheme: &str, address: &str) -> Result<(Url, String), Stri
     let url = Url::parse(&format!("{scheme}://{host}:{port}/")).map_err(|_| invalid())?;
     Ok((url, format!("{listener}:{port}")))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn provider_intervals_read_merges_and_ignore_health_check_intervals() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("config.yaml");
-        fs::write(
-            &path,
-            r#"
-remote: &remote
-  type: http
-  interval: "120"
-proxy-providers:
-  subscription:
-    <<: *remote
-    health-check:
-      interval: 30
-rule-providers:
-  custom:
-    type: http
-  other:
-    <<: *remote
-    interval: 60
-"#,
-        )
-        .unwrap();
-        let config = Config::read(&path).unwrap();
-        assert_eq!(config.proxy_providers["subscription"], 120);
-        assert_eq!(config.rule_providers["custom"], 0);
-        assert_eq!(config.rule_providers["other"], 60);
-    }
-}

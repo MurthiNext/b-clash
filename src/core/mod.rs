@@ -9,7 +9,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicU8, Ordering},
     },
     time::Duration,
@@ -109,19 +109,21 @@ pub struct Managed {
     control: Option<mpsc::Sender<Action>>,
     supervisor: Option<JoinHandle<()>>,
     proxy: Arc<AtomicU8>,
+    repaint: Arc<Mutex<Weak<egui::Context>>>,
     runtime: Runtime,
 }
 
 impl Managed {
-    pub fn new(ctx: egui::Context, paths: Paths, proxy: GithubProxy) -> io::Result<Self> {
+    pub fn new(paths: Paths, proxy: GithubProxy) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()?;
         let dashboard = Arc::new(Mutex::new(Dashboard::default()));
+        let repaint = Arc::new(Mutex::new(Weak::new()));
         let source = Source {
             dashboard: dashboard.clone(),
-            ctx,
+            repaint: repaint.clone(),
         };
         let paths = Arc::new(paths);
         let (control, actions) = mpsc::channel(1);
@@ -147,8 +149,15 @@ impl Managed {
             control: Some(control),
             supervisor: Some(supervisor),
             proxy,
+            repaint,
             runtime,
         })
+    }
+
+    pub fn attach_window(&self, ctx: &egui::Context) -> Arc<egui::Context> {
+        let ctx = Arc::new(ctx.clone());
+        *self.repaint.lock().expect("Repaint lock poisoned") = Arc::downgrade(&ctx);
+        ctx
     }
 
     pub fn request(&self, action: Action) -> bool {

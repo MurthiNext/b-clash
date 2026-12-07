@@ -3,7 +3,7 @@ use std::{
     fs::File,
     io::{Cursor, Read},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::{Arc, OnceLock, Weak},
     time::Duration,
 };
 
@@ -19,19 +19,21 @@ use tokio::{
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const ICON_PIXELS: u32 = 96;
 
-static HTTP: LazyLock<Option<Client>> = LazyLock::new(|| {
+fn http_client() -> Option<Client> {
     Client::builder()
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::limited(5))
         .build()
         .ok()
-});
+}
 
 pub(super) struct ProxyIcons {
     base: PathBuf,
     runtime: Handle,
+    window: Weak<Context>,
     slots: Arc<Semaphore>,
+    http: Arc<OnceLock<Option<Client>>>,
     icons: HashMap<String, Icon>,
 }
 
@@ -52,11 +54,13 @@ impl Drop for Load {
 }
 
 impl ProxyIcons {
-    pub(super) fn new(base: PathBuf, runtime: Handle) -> Self {
+    pub(super) fn new(base: PathBuf, runtime: Handle, window: Weak<Context>) -> Self {
         Self {
             base,
             runtime,
+            window,
             slots: Arc::new(Semaphore::new(4)),
+            http: Arc::new(OnceLock::new()),
             icons: HashMap::new(),
         }
     }
@@ -77,9 +81,10 @@ impl ProxyIcons {
                 source.to_owned(),
                 Icon::Loading(start(
                     &self.runtime,
-                    ui.ctx(),
+                    self.window.clone(),
                     self.base.clone(),
                     self.slots.clone(),
+                    self.http.clone(),
                     source.to_owned(),
                 )),
             );
@@ -114,30 +119,37 @@ impl ProxyIcons {
 
 fn start(
     runtime: &Handle,
-    ctx: &Context,
+    window: Weak<Context>,
     base: PathBuf,
     slots: Arc<Semaphore>,
+    http: Arc<OnceLock<Option<Client>>>,
     source: String,
 ) -> Load {
     let (send, image) = oneshot::channel();
-    let ctx = ctx.clone();
     let task = runtime.spawn(async move {
         let Ok(_slot) = slots.acquire().await else {
             return;
         };
-        let result = load(source, base).await;
-        if send.send(result).is_ok() {
-            ctx.request_repaint();
+        let result = load(source, base, &http).await;
+        if send.send(result).is_ok()
+            && let Some(window) = window.upgrade()
+        {
+            window.request_repaint();
         }
     });
     Load { image, task }
 }
 
-async fn load(source: String, base: PathBuf) -> Option<ColorImage> {
+async fn load(
+    source: String,
+    base: PathBuf,
+    http: &OnceLock<Option<Client>>,
+) -> Option<ColorImage> {
     if let Ok(url) = Url::parse(&source)
         && matches!(url.scheme(), "http" | "https")
     {
-        let bytes = download(url).await?;
+        let client = http.get_or_init(http_client).as_ref()?;
+        let bytes = download(client, url).await?;
         return spawn_blocking(move || decode(&bytes)).await.ok()?;
     }
     spawn_blocking(move || {
@@ -161,8 +173,7 @@ async fn load(source: String, base: PathBuf) -> Option<ColorImage> {
     .ok()?
 }
 
-async fn download(url: Url) -> Option<Vec<u8>> {
-    let client = HTTP.as_ref()?;
+async fn download(client: &Client, url: Url) -> Option<Vec<u8>> {
     let mut response = client.get(url).send().await.ok()?.error_for_status().ok()?;
     if response
         .content_length()

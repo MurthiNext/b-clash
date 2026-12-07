@@ -12,14 +12,12 @@ mod ui;
 
 use std::error::Error;
 
-use eframe::egui;
-
 fn main() -> Result<(), Box<dyn Error>> {
     let (directory, restarting) = desktop::launch_context()?;
     let paths = core::Paths::new(directory, restarting);
-    let preferences = settings::Preferences::load(paths.config_dir.join("settings.json"));
-    let saved = preferences.values.clone();
-    let startup_error = if desktop::SUPPORTED && saved.auto_elevate && !desktop::is_elevated() {
+    let mut preferences = settings::Preferences::load(paths.config_dir.join("settings.json"));
+    let saved = &preferences.values;
+    let mut startup_error = if desktop::SUPPORTED && saved.auto_elevate && !desktop::is_elevated() {
         match desktop::request_elevation(&paths.config_dir) {
             Ok(()) => return Ok(()),
             Err(error) => Some(desktop::elevation_error(error)),
@@ -27,31 +25,45 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         None
     };
-    let hidden = desktop::SUPPORTED && saved.start_hidden && !restarting && startup_error.is_none();
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"))?;
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size(saved.initial_size())
-            .with_maximized(saved.remember_window && saved.window_maximized)
-            .with_decorations(saved.system_frame)
-            .with_visible(!hidden)
-            .with_app_id("b-clash")
-            .with_icon(icon.clone()),
-        ..Default::default()
+    let tray = if desktop::SUPPORTED {
+        match desktop::Tray::new() {
+            Ok(tray) => {
+                if let Err(error) = tray.set_enabled(saved.uses_tray()) {
+                    startup_error.get_or_insert_with(|| error.to_string());
+                }
+                Some(tray)
+            }
+            Err(error) => {
+                startup_error
+                    .get_or_insert_with(|| i18n::format("bclash.desktop.tray_init", &[&error]));
+                None
+            }
+        }
+    } else {
+        None
     };
-    eframe::run_native(
-        i18n::get("bclash.app.name"),
-        options,
-        Box::new(move |cc| {
-            Ok(Box::new(ui::App::new(
-                cc,
-                paths,
-                icon,
-                preferences,
-                hidden,
-                startup_error,
-            )?))
-        }),
-    )?;
+    let mut in_tray = saved.start_hidden
+        && !restarting
+        && startup_error.is_none()
+        && tray.as_ref().is_some_and(desktop::Tray::is_enabled);
+    let managed = core::Managed::new(paths, saved.github_proxy)?;
+    let mut window = ui::WindowState::default();
+    loop {
+        if in_tray
+            && let Some(tray) = &tray
+            && !tray.wait_for_open()?
+        {
+            break;
+        }
+        in_tray = window.show(
+            &managed,
+            &mut preferences,
+            tray.as_ref(),
+            startup_error.take(),
+        )?;
+        if !in_tray {
+            break;
+        }
+    }
     Ok(())
 }

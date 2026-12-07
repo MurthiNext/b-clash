@@ -1,4 +1,7 @@
-use std::sync::Arc;
+#[cfg(windows)]
+mod windows_fonts;
+
+use std::{cell::OnceCell, sync::Arc};
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontFamily, FontId, Frame, Margin, Rect, Stroke,
@@ -324,10 +327,7 @@ pub fn apply(ctx: &egui::Context, theme: Theme, colors: Palette) {
 }
 
 fn install_fonts(ctx: &egui::Context) {
-    use fontdb::{Database, Family, Query};
-
-    let mut db = Database::new();
-    db.load_system_fonts();
+    let db = OnceCell::new();
     let mut fonts = egui::FontDefinitions::default();
     let families = [
         &["SST", "Segoe UI", "Helvetica Neue", "Noto Sans"][..],
@@ -344,22 +344,11 @@ fn install_fonts(ctx: &egui::Context) {
         ][..],
     ];
     for (index, names) in families.into_iter().enumerate() {
-        let families: Vec<_> = names.iter().map(|name| Family::Name(name)).collect();
-        let Some(face) = db.query(&Query {
-            families: &families,
-            ..Query::default()
-        }) else {
-            continue;
-        };
-        let Some(data) = db.with_face_data(face, |bytes, face_index| {
-            let mut data = FontData::from_owned(bytes.to_vec());
-            data.index = face_index;
-            Arc::new(data)
-        }) else {
+        let Some(data) = system_font(&db, names, index) else {
             continue;
         };
         let name = format!("system-{index}");
-        fonts.font_data.insert(name.clone(), data);
+        fonts.font_data.insert(name.clone(), Arc::new(data));
         let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
         if index == 0 {
             proportional.insert(0, name);
@@ -397,6 +386,34 @@ fn install_fonts(ctx: &egui::Context) {
         .families
         .insert(FontFamily::Name(DIGIT_FONT.into()), digits);
     ctx.set_fonts(fonts);
+}
+
+fn system_font(db: &OnceCell<fontdb::Database>, names: &[&str], _slot: usize) -> Option<FontData> {
+    use fontdb::{Database, Family, Query};
+
+    #[cfg(windows)]
+    if let Some(font) = windows_fonts::cached(_slot) {
+        return Some(font);
+    }
+    let db = db.get_or_init(|| {
+        let mut db = Database::new();
+        db.load_system_fonts();
+        db
+    });
+    let families: Vec<_> = names.iter().map(|name| Family::Name(name)).collect();
+    let face = db.query(&Query {
+        families: &families,
+        ..Query::default()
+    })?;
+    #[cfg(windows)]
+    if let Some(font) = windows_fonts::load(db, face, _slot) {
+        return Some(font);
+    }
+    db.with_face_data(face, |bytes, index| {
+        let mut data = FontData::from_owned(bytes.to_vec());
+        data.index = index;
+        data
+    })
 }
 
 pub fn digits(text: impl Into<String>, size: f32, color: Color32) -> egui::RichText {

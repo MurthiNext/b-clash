@@ -9,7 +9,7 @@ mod theme;
 mod widgets;
 
 use std::{
-    io,
+    error::Error,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -21,10 +21,10 @@ use eframe::egui::{
 };
 
 use crate::{
-    core::{Managed, Paths},
+    core::Managed,
     desktop, i18n,
     model::{CoreStatus, Dashboard, RoutingMode, ToastKind},
-    settings::{CloseBehavior, Preferences, Settings},
+    settings::{CloseBehavior, Preferences},
 };
 
 use options::Options;
@@ -110,65 +110,112 @@ impl Page {
     }
 }
 
-pub struct App {
-    managed: Managed,
-    logo: TextureHandle,
+#[derive(Default)]
+pub struct WindowState {
     page: Page,
     return_page: Page,
-    transition: Transition,
     pages: Pages,
-    proxy_icons: ProxyIcons,
     options: Options,
-    preferences: Preferences,
-    tray: Option<desktop::Tray>,
+    revision: u64,
+    restored_size: Option<Vec2>,
+    restored_position: Option<egui::Pos2>,
+    maximized: Option<bool>,
+    close_to_tray: bool,
+}
+
+impl WindowState {
+    pub fn show(
+        &mut self,
+        managed: &Managed,
+        preferences: &mut Preferences,
+        tray: Option<&desktop::Tray>,
+        startup_error: Option<String>,
+    ) -> Result<bool, Box<dyn Error>> {
+        self.close_to_tray = false;
+        let saved = &preferences.values;
+        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/logo.png"))?;
+        let mut viewport = egui::ViewportBuilder::default()
+            .with_inner_size(
+                self.restored_size
+                    .unwrap_or_else(|| saved.initial_size().into()),
+            )
+            .with_maximized(
+                self.maximized
+                    .unwrap_or(saved.remember_window && saved.window_maximized),
+            )
+            .with_decorations(saved.system_frame)
+            .with_app_id("b-clash")
+            .with_icon(icon.clone());
+        if let Some(position) = self.restored_position {
+            viewport = viewport.with_position(position);
+        }
+        eframe::run_native(
+            i18n::get("bclash.app.name"),
+            eframe::NativeOptions {
+                viewport,
+                run_and_return: true,
+                ..Default::default()
+            },
+            Box::new(|cc| {
+                Ok(Box::new(App::new(
+                    cc,
+                    managed,
+                    preferences,
+                    self,
+                    tray,
+                    icon,
+                    startup_error,
+                )))
+            }),
+        )?;
+        Ok(self.close_to_tray)
+    }
+}
+
+struct App<'a> {
+    managed: &'a Managed,
+    preferences: &'a mut Preferences,
+    state: &'a mut WindowState,
+    tray: Option<&'a desktop::Tray>,
+    hit_test: Option<desktop::HitTest>,
+    _repaint: Arc<egui::Context>,
+    logo: TextureHandle,
+    transition: Transition,
+    proxy_icons: ProxyIcons,
     exiting: bool,
     palette: Palette,
     window_minimum: Option<(f32, Vec2)>,
     owns_instance: bool,
-    revision: u64,
 }
 
-impl App {
-    pub fn new(
+impl<'a> App<'a> {
+    fn new(
         cc: &eframe::CreationContext<'_>,
-        paths: Paths,
+        managed: &'a Managed,
+        preferences: &'a mut Preferences,
+        state: &'a mut WindowState,
+        tray: Option<&'a desktop::Tray>,
         icon: IconData,
-        preferences: Preferences,
-        hidden: bool,
         startup_error: Option<String>,
-    ) -> io::Result<Self> {
-        let saved = preferences.values.clone();
+    ) -> Self {
+        let saved = &preferences.values;
         let palette = Palette::new(saved.theme, saved.accent);
         theme::init(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, saved.theme, palette);
         cc.egui_ctx.set_zoom_factor(saved.scale());
         #[cfg(windows)]
         set_window_corners(cc, saved.system_frame);
-        let mut options = Options::default();
-        let show_general = startup_error.is_some();
-        options.set_desktop_error(startup_error);
-        let tray = if desktop::SUPPORTED {
-            match desktop::Tray::new(cc) {
-                Ok(tray) => {
-                    if let Err(error) = tray.set_enabled(uses_tray(&saved)) {
-                        options.set_desktop_error(Some(error.to_string()));
-                    }
-                    Some(tray)
-                }
-                Err(error) => {
-                    options.set_desktop_error(Some(i18n::format(
-                        "bclash.desktop.tray_init",
-                        &[&error],
-                    )));
-                    None
-                }
+        state.options.reset_transition();
+        let tray_error = tray.and_then(desktop::Tray::take_error);
+        if let Some(error) = startup_error.or_else(|| tray_error.map(|error| error.to_string())) {
+            if state.page != Page::Options {
+                state.return_page = state.page;
+                state.page = Page::Options;
             }
-        } else {
-            None
-        };
-        if hidden && !tray.as_ref().is_some_and(desktop::Tray::hide) {
-            cc.egui_ctx
-                .send_viewport_cmd(ViewportCommand::Visible(true));
+            state.options.open_desktop_error(error);
+        }
+        if let Some(tray) = tray {
+            tray.attach(cc);
         }
         let logo = cc.egui_ctx.load_texture(
             "B Clash",
@@ -178,7 +225,7 @@ impl App {
             ),
             TextureOptions::LINEAR,
         );
-        let managed = Managed::new(cc.egui_ctx.clone(), paths, saved.github_proxy)?;
+        let repaint = managed.attach_window(&cc.egui_ctx);
         let proxy_icons = ProxyIcons::new(
             managed
                 .paths
@@ -187,39 +234,34 @@ impl App {
                 .unwrap_or(&managed.paths.config_dir)
                 .to_owned(),
             managed.runtime_handle().clone(),
+            Arc::downgrade(&repaint),
         );
-        Ok(Self {
+        Self {
             managed,
-            logo,
-            page: if show_general {
-                Page::Options
-            } else {
-                Page::default()
-            },
-            return_page: Page::default(),
-            transition: Transition::default(),
-            pages: Pages::default(),
-            proxy_icons,
-            options,
             preferences,
+            state,
             tray,
+            hit_test: desktop::HitTest::new(cc),
+            _repaint: repaint,
+            logo,
+            transition: Transition::default(),
+            proxy_icons,
             exiting: false,
             palette,
             window_minimum: None,
             owns_instance: false,
-            revision: 0,
-        })
+        }
     }
 
     fn navigate(&mut self, ctx: &egui::Context, page: Page, core_options: bool) {
-        if self.page == page {
+        if self.state.page == page {
             return;
         }
         if page == Page::Options {
-            self.return_page = self.page;
-            self.options.enter(core_options);
+            self.state.return_page = self.state.page;
+            self.state.options.enter(core_options);
         }
-        self.page = page;
+        self.state.page = page;
         self.transition.start(ctx);
         egui::Popup::close_all(ctx);
     }
@@ -263,7 +305,7 @@ impl App {
                         ui,
                         Some(Icon::Options),
                         i18n::get("bclash.page.options"),
-                        self.page == Page::Options,
+                        self.state.page == Page::Options,
                         palette,
                     )
                     .clicked()
@@ -289,7 +331,7 @@ impl App {
                                 ui,
                                 Some(page.icon()),
                                 page.title(),
-                                self.page == page,
+                                self.state.page == page,
                                 palette,
                             )
                             .clicked()
@@ -314,9 +356,9 @@ impl App {
         palette.paint_panel(ui, ui.max_rect());
         let ctx = ui.ctx().clone();
         ui.spacing_mut().item_spacing.y = 0.0;
-        let in_options = self.page == Page::Options;
+        let in_options = self.state.page == Page::Options;
         let escape = in_options
-            && !self.options.searching()
+            && !self.state.options.searching()
             && !egui::Popup::is_any_open(&ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let (back, caption) = if frame.custom || in_options {
@@ -325,10 +367,10 @@ impl App {
             (false, Rect::NOTHING)
         };
         if back || escape {
-            self.navigate(&ctx, self.return_page, false);
+            self.navigate(&ctx, self.state.return_page, false);
         }
         let gutter = if ui.available_width() < 480.0 { 16 } else { 28 };
-        let page = self.page;
+        let page = self.state.page;
         let mut open_core = false;
         Frame::new()
             .inner_margin(Margin {
@@ -342,12 +384,12 @@ impl App {
                 self.transition.show(ui, |ui| {
                     ui.push_id(page, |ui| {
                         if page == Page::Options {
-                            self.options.show(
+                            self.state.options.show(
                                 ui,
                                 palette,
                                 data,
-                                &self.managed,
-                                &mut self.preferences,
+                                self.managed,
+                                self.preferences,
                             );
                             return;
                         }
@@ -357,7 +399,7 @@ impl App {
                             ui.add_space(4.0);
                         }
                         if page == Page::Traffic {
-                            self.pages.traffic(
+                            self.state.pages.traffic(
                                 ui,
                                 palette,
                                 data,
@@ -370,7 +412,7 @@ impl App {
                             return;
                         }
                         match page {
-                            Page::Proxies => self.pages.proxies.show(
+                            Page::Proxies => self.state.pages.proxies.show(
                                 ui,
                                 palette,
                                 data,
@@ -378,20 +420,20 @@ impl App {
                                 &self.managed.test,
                                 &mut self.proxy_icons,
                             ),
-                            Page::Rules => self.pages.rules(
+                            Page::Rules => self.state.pages.rules(
                                 ui,
                                 palette,
                                 &data.rules,
                                 &mut self.preferences.values.table_widths,
                             ),
                             Page::Resources => resources::show(ui, palette, data),
-                            Page::Logs => self.pages.logs(
+                            Page::Logs => self.state.pages.logs(
                                 ui,
                                 palette,
                                 data,
                                 &mut self.preferences.values.table_widths,
                             ),
-                            Page::Connections => self.pages.connections(
+                            Page::Connections => self.state.pages.connections(
                                 ui,
                                 palette,
                                 data,
@@ -422,25 +464,23 @@ impl App {
             Err(error) => {
                 self.preferences.values.auto_elevate = false;
                 self.preferences.flush(self.owns_instance);
-                self.options
+                self.state
+                    .options
                     .set_desktop_error(Some(desktop::elevation_error(error)));
             }
         }
     }
 }
 
-impl eframe::App for App {
+impl eframe::App for App<'_> {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let previous = self.preferences.values.clone();
         let palette = self.palette;
         let viewport = ctx.input(|input| input.viewport().clone());
-        if self.tray.as_ref().is_some_and(desktop::Tray::is_hidden) {
-            if viewport.close_requested() {
-                self.preferences.flush(self.owns_instance);
-            } else {
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            }
-            return;
+        if let Some(error) = self.tray.and_then(desktop::Tray::take_error) {
+            self.state
+                .options
+                .set_desktop_error(Some(error.to_string()));
         }
         let maximized = viewport.maximized.unwrap_or(false);
         let minimized = viewport.minimized.unwrap_or(false);
@@ -463,7 +503,7 @@ impl eframe::App for App {
         let frame = WindowFrame {
             custom: !previous.system_frame,
             maximized,
-            native_hit_test: desktop::SUPPORTED && self.tray.is_some(),
+            native_hit_test: self.hit_test.is_some(),
         };
         if frame.custom && !frame.native_hit_test {
             window_resize(ctx, maximized);
@@ -472,9 +512,9 @@ impl eframe::App for App {
         let drag_regions = {
             let mut data = dashboard.lock().expect("Dashboard lock poisoned");
             self.owns_instance = data.owns_instance;
-            if self.revision != data.revision {
-                self.revision = data.revision;
-                self.pages.reset_session();
+            if self.state.revision != data.revision {
+                self.state.revision = data.revision;
+                self.state.pages.reset_session();
                 self.proxy_icons.clear();
             }
             let sidebar_caption = self.sidebar(ctx, palette, &mut data, frame);
@@ -482,7 +522,7 @@ impl eframe::App for App {
                 .frame(Frame::new().fill(palette.sidebar))
                 .show(ctx, |ui| self.workspace(ui, palette, &mut data, frame))
                 .inner;
-            let toast_bottom = if self.page == Page::Proxies
+            let toast_bottom = if self.state.page == Page::Proxies
                 && matches!(data.core, CoreStatus::Running)
                 && data.proxies.value.is_some()
             {
@@ -498,14 +538,32 @@ impl eframe::App for App {
                 .set_github_proxy(self.preferences.values.github_proxy);
         }
         let values = &mut self.preferences.values;
+        let logical_size = size * zoom;
+        let normal_size = (!minimized
+            && !maximized
+            && logical_size.is_finite()
+            && logical_size.x >= 240.0
+            && logical_size.y >= 240.0)
+            .then_some(logical_size);
+        if !minimized {
+            self.state.maximized = Some(maximized);
+            if !maximized {
+                if let Some(size) = normal_size {
+                    self.state.restored_size = Some(size);
+                }
+                self.state.restored_position = viewport
+                    .outer_rect
+                    .map(|rect| rect.min * zoom)
+                    .filter(|position| position.is_finite());
+            }
+        }
         if !values.remember_window {
             values.window_size = None;
             values.window_maximized = false;
         } else if !minimized {
             values.window_maximized = maximized;
-            let logical = size * zoom;
-            if !maximized && logical.is_finite() && logical.x >= 240.0 && logical.y >= 240.0 {
-                values.window_size = Some([logical.x.round() as u32, logical.y.round() as u32]);
+            if let Some(size) = normal_size {
+                values.window_size = Some([size.x.round() as u32, size.y.round() as u32]);
             }
         }
         if values.theme != previous.theme || values.accent != previous.accent {
@@ -516,8 +574,11 @@ impl eframe::App for App {
         if values.zoom != previous.zoom {
             ctx.set_zoom_factor(values.scale());
         }
-        if let Some(tray) = &self.tray {
-            tray.set_drag_regions((frame.custom && !values.system_frame).then_some(drag_regions));
+        if let Some(hit_test) = &self.hit_test {
+            hit_test.set_drag_regions(
+                ctx,
+                (frame.custom && !values.system_frame).then_some(drag_regions),
+            );
         }
         if values.system_frame != previous.system_frame {
             ctx.send_viewport_cmd(ViewportCommand::Decorations(values.system_frame));
@@ -525,11 +586,11 @@ impl eframe::App for App {
             set_window_corners(_frame, values.system_frame);
             ctx.request_repaint();
         }
-        if uses_tray(values) != uses_tray(&previous)
-            && let Some(tray) = &self.tray
+        if values.uses_tray() != previous.uses_tray()
+            && let Some(tray) = self.tray
         {
-            self.options.set_desktop_error(
-                tray.set_enabled(uses_tray(values))
+            self.state.options.set_desktop_error(
+                tray.set_enabled(values.uses_tray())
                     .err()
                     .map(|e| e.to_string()),
             );
@@ -542,24 +603,17 @@ impl eframe::App for App {
             self.elevate(ctx);
         }
         if viewport.close_requested() {
-            if self.preferences.values.close_behavior == CloseBehavior::Tray
+            self.state.close_to_tray = self.preferences.values.close_behavior
+                == CloseBehavior::Tray
                 && !self.exiting
                 && self
                     .tray
-                    .as_ref()
-                    .is_some_and(|tray| !tray.exit_requested() && tray.hide())
-            {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            }
+                    .is_some_and(|tray| tray.is_enabled() && !tray.exit_requested());
             self.preferences.flush(self.owns_instance);
         } else if let Some(after) = self.preferences.schedule_save(previous, self.owns_instance) {
             ctx.request_repaint_after(after);
         }
     }
-}
-
-fn uses_tray(settings: &Settings) -> bool {
-    settings.start_hidden || settings.close_behavior == CloseBehavior::Tray
 }
 
 fn show_toasts(ctx: &egui::Context, data: &mut Dashboard, bottom: f32) {
@@ -759,8 +813,11 @@ fn routing_mode_control(
     }
 }
 
-impl Drop for App {
+impl Drop for App<'_> {
     fn drop(&mut self) {
+        if let Some(tray) = self.tray {
+            tray.detach();
+        }
         self.preferences.flush(self.owns_instance);
     }
 }

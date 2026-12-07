@@ -1,3 +1,4 @@
+mod hit_test;
 mod tray;
 
 use std::{
@@ -12,10 +13,12 @@ use std::{
     ptr, slice,
 };
 
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR,
+            ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HWND,
+            WIN32_ERROR,
         },
         Security::{TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY},
         System::{
@@ -40,9 +43,16 @@ use windows_sys::{
     w,
 };
 
-pub use tray::Tray;
+pub use {hit_test::HitTest, tray::Tray};
 
 use crate::i18n;
+
+fn window_handle(window: &impl HasWindowHandle) -> Option<HWND> {
+    let RawWindowHandle::Win32(window) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    Some(window.hwnd.get() as HWND)
+}
 
 fn registry_result(status: WIN32_ERROR) -> io::Result<()> {
     if status == ERROR_SUCCESS {

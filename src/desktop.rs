@@ -1,7 +1,9 @@
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Tray, autostart_enabled, is_elevated, request_elevation, set_autostart};
+pub use windows::{
+    HitTest, Tray, autostart_enabled, is_elevated, request_elevation, set_autostart,
+};
 
 use crate::i18n;
 
@@ -26,7 +28,7 @@ mod unsupported {
     pub struct Tray;
 
     impl Tray {
-        pub fn new(_: &eframe::CreationContext<'_>) -> io::Result<Self> {
+        pub fn new() -> io::Result<Self> {
             Err(io::ErrorKind::Unsupported.into())
         }
 
@@ -34,19 +36,40 @@ mod unsupported {
             Ok(())
         }
 
-        pub fn is_hidden(&self) -> bool {
+        pub fn is_enabled(&self) -> bool {
             false
         }
 
-        pub fn hide(&self) -> bool {
-            false
-        }
+        pub fn attach(&self, _: &eframe::CreationContext<'_>) {}
+
+        pub fn detach(&self) {}
 
         pub fn exit_requested(&self) -> bool {
             false
         }
 
-        pub fn set_drag_regions(&self, _: Option<[eframe::egui::Rect; 2]>) {}
+        pub fn take_error(&self) -> Option<io::Error> {
+            None
+        }
+
+        pub fn wait_for_open(&self) -> io::Result<bool> {
+            Ok(false)
+        }
+    }
+
+    pub struct HitTest;
+
+    impl HitTest {
+        pub fn new(_: &eframe::CreationContext<'_>) -> Option<Self> {
+            None
+        }
+
+        pub fn set_drag_regions(
+            &self,
+            _: &eframe::egui::Context,
+            _: Option<[eframe::egui::Rect; 2]>,
+        ) {
+        }
     }
 
     pub fn autostart_enabled() -> io::Result<bool> {
