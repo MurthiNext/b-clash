@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{i18n, traffic::TrafficTotals};
+use crate::{core::geo::GeoResources, i18n, traffic::TrafficTotals};
 
 pub const TRAFFIC_SAMPLES: usize = 60;
 pub const LOG_LIMIT: usize = 500;
@@ -76,8 +76,12 @@ pub struct Dashboard {
     pub changing_mode: bool,
     pub mode_error: Option<String>,
     pub proxy_groups: Vec<ConfiguredGroup>,
+    pub proxy_update_intervals: BTreeMap<String, i64>,
+    pub rule_update_intervals: BTreeMap<String, i64>,
     pub proxies: Feed<Catalog>,
     pub proxy_providers: Feed<ProxyProviders>,
+    pub rule_providers: Feed<RuleProviders>,
+    pub geo: Feed<GeoResources>,
     pub rules: Feed<Rules>,
     pub connections: Feed<Connections>,
     pub traffic: Feed<VecDeque<Traffic>>,
@@ -173,9 +177,10 @@ pub struct ConfiguredGroup {
 }
 
 #[derive(Deserialize)]
+#[serde(from = "ProxyProvidersResponse")]
 pub struct ProxyProviders {
-    #[serde(rename = "providers", deserialize_with = "index_provider_proxies")]
     by_name: BTreeMap<String, ProviderEntry>,
+    pub resources: BTreeMap<String, ProxyProviderResource>,
 }
 
 struct ProviderEntry {
@@ -199,43 +204,100 @@ impl ProxyProviders {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProxyProvider {
-    vehicle_type: String,
-    test_url: Option<String>,
-    proxies: Option<Vec<Proxy>>,
+struct ProxyProvidersResponse {
+    providers: BTreeMap<String, ProxyProvider>,
 }
 
-fn index_provider_proxies<'de, D>(
-    deserializer: D,
-) -> Result<BTreeMap<String, ProviderEntry>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let providers = BTreeMap::<String, ProxyProvider>::deserialize(deserializer)?;
-    let mut by_name = BTreeMap::new();
-    for (provider, provider_config) in providers {
-        if provider_config.vehicle_type == "Compatible" {
-            continue;
-        }
-        let test_url = provider_config
-            .test_url
-            .filter(|url| !url.trim().is_empty());
-        for mut proxy in provider_config.proxies.unwrap_or_default() {
-            if !proxy.name.is_empty() {
-                by_name
-                    .entry(std::mem::take(&mut proxy.name))
-                    // 代理组只返回成员名称，无法区分来自不同订阅的同名节点。
-                    .and_modify(|entry: &mut ProviderEntry| entry.proxy = None)
-                    .or_insert(ProviderEntry {
-                        provider: provider.clone(),
-                        test_url: test_url.clone(),
-                        proxy: Some(proxy),
-                    });
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyProvider {
+    #[serde(flatten)]
+    source: ProviderResource,
+    test_url: Option<String>,
+    proxies: Option<Vec<Proxy>>,
+    subscription_info: Option<SubscriptionInfo>,
+}
+
+impl From<ProxyProvidersResponse> for ProxyProviders {
+    fn from(response: ProxyProvidersResponse) -> Self {
+        let mut by_name = BTreeMap::new();
+        let mut resources = BTreeMap::new();
+        for (provider, config) in response.providers {
+            if config.source.vehicle_type == "Compatible" {
+                continue;
             }
+            let proxies = config.proxies.unwrap_or_default();
+            let test_url = config.test_url.filter(|url| !url.trim().is_empty());
+            let proxy_count = proxies.len();
+            for mut proxy in proxies {
+                if !proxy.name.is_empty() {
+                    by_name
+                        .entry(std::mem::take(&mut proxy.name))
+                        // 代理组只返回成员名称，无法区分来自不同订阅的同名节点。
+                        .and_modify(|entry: &mut ProviderEntry| entry.proxy = None)
+                        .or_insert_with(|| ProviderEntry {
+                            provider: provider.clone(),
+                            test_url: test_url.clone(),
+                            proxy: Some(proxy),
+                        });
+                }
+            }
+            resources.insert(
+                provider,
+                ProxyProviderResource {
+                    source: config.source,
+                    proxy_count,
+                    subscription: config.subscription_info,
+                },
+            );
         }
+        Self { by_name, resources }
     }
-    Ok(by_name)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderResource {
+    pub vehicle_type: String,
+    pub updated_at: Option<String>,
+}
+
+pub struct ProxyProviderResource {
+    pub source: ProviderResource,
+    pub proxy_count: usize,
+    pub subscription: Option<SubscriptionInfo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct SubscriptionInfo {
+    #[serde(alias = "upload")]
+    upload: Option<i64>,
+    #[serde(alias = "download")]
+    download: Option<i64>,
+    #[serde(alias = "total")]
+    total: Option<i64>,
+}
+
+impl SubscriptionInfo {
+    pub fn quota(&self) -> Option<(u64, u64)> {
+        let total = self.total.filter(|total| *total > 0)? as u64;
+        let used = u64::try_from(self.upload?).ok()? + u64::try_from(self.download?).ok()?;
+        Some((total.saturating_sub(used), total))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RuleProviders {
+    pub providers: BTreeMap<String, RuleProvider>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleProvider {
+    #[serde(flatten)]
+    pub source: ProviderResource,
+    pub rule_count: usize,
 }
 
 #[derive(Deserialize)]
@@ -501,4 +563,67 @@ where
     let mut connections: Vec<Connection> = null_as_empty(deserializer)?;
     connections.sort_unstable_by(|a, b| b.start.cmp(&a.start).then_with(|| a.id.cmp(&b.id)));
     Ok(connections)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resource_list_keeps_subscriptions_without_changing_proxy_lookup() {
+        let providers: ProxyProviders = serde_json::from_value(serde_json::json!({
+            "providers": {
+                "subscription": {
+                    "vehicleType": "HTTP",
+                    "updatedAt": "2026-12-07T13:00:00+08:00",
+                    "testUrl": "https://example.org/probe",
+                    "subscriptionInfo": {"Upload": 12, "Download": 30, "Total": 100},
+                    "proxies": [{"name": "shared"}, {"name": "unique"}]
+                },
+                "local": {
+                    "vehicleType": "File",
+                    "proxies": [{"name": "shared"}]
+                },
+                "empty": {"vehicleType": "HTTP", "proxies": null},
+                "default": {"vehicleType": "Compatible", "proxies": [{"name": "built-in"}]}
+            }
+        }))
+        .unwrap();
+
+        assert_eq!(providers.resources.len(), 3);
+        let subscription = &providers.resources["subscription"];
+        assert_eq!(subscription.proxy_count, 2);
+        assert_eq!(
+            subscription.source.updated_at.as_deref(),
+            Some("2026-12-07T13:00:00+08:00")
+        );
+        assert_eq!(
+            subscription.subscription.as_ref().unwrap().quota(),
+            Some((58, 100))
+        );
+        assert_eq!(providers.resources["empty"].proxy_count, 0);
+        assert!(providers.get("shared").is_none());
+        assert!(providers.get("unique").is_some());
+        assert_eq!(providers.provider("unique"), Some("subscription"));
+        assert_eq!(
+            providers.test_url("unique"),
+            Some("https://example.org/probe")
+        );
+    }
+
+    #[test]
+    fn quota_distinguishes_exhausted_from_missing_and_invalid() {
+        for (value, quota) in [
+            (
+                r#"{"upload": 4, "download": 99, "total": 100}"#,
+                Some((0, 100)),
+            ),
+            (r#"{"Upload": 0, "Download": 0, "Total": 0}"#, None),
+            (r#"{"Upload": -1, "Download": 0, "Total": 100}"#, None),
+            (r#"{"Total": 100}"#, None),
+        ] {
+            let info: SubscriptionInfo = serde_json::from_str(value).unwrap();
+            assert_eq!(info.quota(), quota);
+        }
+    }
 }

@@ -6,6 +6,7 @@ rust-version = "1.92"
 description = "A minimal native desktop client for mihomo"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 data-url = "0.3"
 dirs = "6"
 eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }

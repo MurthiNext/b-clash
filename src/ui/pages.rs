@@ -577,7 +577,7 @@ fn metric(
     });
 }
 
-fn bytes(size: u64) -> String {
+pub(super) fn bytes(size: u64) -> String {
     const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
     let unit = (size.checked_ilog2().unwrap_or(0) / 10).min(6);
     if unit == 0 {

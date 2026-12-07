@@ -1,11 +1,12 @@
 use std::{
     fs,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use reqwest::{Client, Url, redirect::Policy};
+use serde::Deserialize;
 use tempfile::NamedTempFile;
 
 use crate::{client::Source, config::Config, i18n, model::CoreStatus, settings::GithubProxy};
@@ -13,6 +14,62 @@ use crate::{client::Source, config::Config, i18n, model::CoreStatus, settings::G
 use super::net;
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+const GEOSITE: &[&str] = &["GeoSite.dat"];
+const GEOIP_DAT: &[&str] = &["GeoIP.dat"];
+const GEOIP_MMDB: &[&str] = &["geoip.metadb", "Country.mmdb", "geoip.db"];
+const ASN: &[&str] = &["ASN.mmdb"];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct GeoConfig {
+    pub geo_auto_update: Option<bool>,
+    pub geo_update_interval: Option<i64>,
+    geodata_mode: Option<bool>,
+}
+
+pub struct GeoResources {
+    pub config: GeoConfig,
+    pub files: Result<[GeoFile; 3], String>,
+}
+
+pub struct GeoFile {
+    pub label: &'static str,
+    pub name: String,
+    pub status: GeoFileStatus,
+}
+
+pub enum GeoFileStatus {
+    Present(Option<SystemTime>),
+    Missing,
+    Unavailable,
+}
+
+pub fn resources(work: &Path, config: GeoConfig) -> GeoResources {
+    let files = database_paths(work, config.geodata_mode.unwrap_or_default())
+        .map(|[site, ip, asn]| {
+            [("GEOSITE", site), ("GEOIP", ip), ("ASN", asn)].map(|(label, path)| {
+                let status = match fs::metadata(&path) {
+                    Ok(info) if info.is_file() && info.len() > 0 => {
+                        GeoFileStatus::Present(info.modified().ok())
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => GeoFileStatus::Missing,
+                    _ => GeoFileStatus::Unavailable,
+                };
+                GeoFile {
+                    label,
+                    name: path
+                        .file_name()
+                        .expect("GEO database path has a file name")
+                        .to_string_lossy()
+                        .into_owned(),
+                    status,
+                }
+            })
+        })
+        .map_err(|error| i18n::format("bclash.resources.geo_read_error", &[&error.kind()]));
+    GeoResources { config, files }
+}
 
 struct Database {
     label: &'static str,
@@ -61,75 +118,54 @@ pub async fn complete(
 }
 
 fn plan(work: &Path, config: &Config, proxy: GithubProxy) -> Option<Vec<Database>> {
-    let names = fs::read_dir(work)
-        .ok()?
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            if !entry.file_type().ok()?.is_file() {
-                return None;
-            }
-            entry.file_name().into_string().ok()
-        })
-        .collect::<Vec<_>>();
-
+    let [site, ip, asn] = database_paths(work, config.geodata_mode).ok()?;
     let urls = &config.geox_url;
-    let mut files = Vec::with_capacity(3);
-    if config.geodata_mode {
-        if !present(&names, &["geoip.dat"]) {
-            files.push(Database {
-                label: "GEOIP",
-                url: net::proxied(&urls.geo_ip, proxy),
-                path: target(work, &names, "GeoIP.dat", &["geoip.dat"]),
-            });
-        }
-    } else if !present(&names, &["country.mmdb", "geoip.db", "geoip.metadb"]) {
-        files.push(Database {
-            label: "GEOIP",
-            url: net::proxied(&urls.mmdb, proxy),
-            path: target(
-                work,
-                &names,
-                "geoip.metadb",
-                &["country.mmdb", "geoip.db", "geoip.metadb"],
-            ),
-        });
-    }
-    if !present(&names, &["asn.mmdb"]) {
-        files.push(Database {
-            label: "ASN",
-            url: net::proxied(&urls.asn, proxy),
-            path: target(work, &names, "ASN.mmdb", &["asn.mmdb"]),
-        });
-    }
-    if !present(&names, &["geosite.dat"]) {
-        // GeoSite 最后下载：中途失败时下次启动仍能继续补齐。
-        files.push(Database {
-            label: "GEOSITE",
-            url: net::proxied(&urls.geo_site, proxy),
-            path: work.join("GeoSite.dat"),
-        });
-    }
+    let ip_url = if config.geodata_mode {
+        &urls.geo_ip
+    } else {
+        &urls.mmdb
+    };
+    let files: Vec<_> = [
+        ("GEOIP", ip_url, ip),
+        ("ASN", &urls.asn, asn),
+        ("GEOSITE", &urls.geo_site, site),
+    ]
+    .into_iter()
+    .filter(|(_, _, path)| !path.is_file())
+    .map(|(label, url, path)| Database {
+        label,
+        url: net::proxied(url, proxy),
+        path,
+    })
+    .collect();
     (!files.is_empty()).then_some(files)
 }
 
-fn present(names: &[String], candidates: &[&str]) -> bool {
-    candidates.iter().any(|candidate| {
-        names
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(candidate))
-    })
-}
+fn database_paths(work: &Path, geodata_mode: bool) -> io::Result<[PathBuf; 3]> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(work)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir()
+            && let Ok(name) = entry.file_name().into_string()
+        {
+            names.push(name);
+        }
+    }
+    names.sort_unstable();
 
-fn target(work: &Path, names: &[String], preferred: &str, candidates: &[&str]) -> PathBuf {
-    candidates
-        .iter()
-        .find_map(|candidate| {
+    let ip = if geodata_mode { GEOIP_DAT } else { GEOIP_MMDB };
+    Ok([GEOSITE, ip, ASN].map(|candidates| {
+        work.join(
             names
                 .iter()
-                .find(|name| name.eq_ignore_ascii_case(candidate))
-                .map(|name| work.join(name))
-        })
-        .unwrap_or_else(|| work.join(preferred))
+                .find(|name| {
+                    candidates
+                        .iter()
+                        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+                })
+                .map_or(candidates[0], String::as_str),
+        )
+    }))
 }
 
 impl Database {
@@ -201,5 +237,49 @@ impl Database {
             i18n::format("bclash.geo.save", &[&self.label, &error.error.kind()])
         })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resources_report_the_active_geoip_file_and_refresh_its_timestamp() {
+        let directory = tempfile::tempdir().unwrap();
+        let work = directory.path();
+        fs::write(work.join("GeoIP.dat"), b"dat").unwrap();
+        let country = work.join("country.MMDB");
+        fs::write(&country, b"mmdb").unwrap();
+        fs::write(work.join("geoip.metadb"), b"alternate").unwrap();
+
+        let inspect = |geodata_mode| {
+            resources(
+                work,
+                GeoConfig {
+                    geo_auto_update: Some(true),
+                    geo_update_interval: Some(24),
+                    geodata_mode: Some(geodata_mode),
+                },
+            )
+            .files
+            .unwrap()
+        };
+        let [site, ip, asn] = inspect(true);
+        assert!(matches!(site.status, GeoFileStatus::Missing));
+        assert_eq!(ip.name, "GeoIP.dat");
+        assert!(matches!(ip.status, GeoFileStatus::Present(Some(_))));
+        assert!(matches!(asn.status, GeoFileStatus::Missing));
+
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(country)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let [_, ip, _] = inspect(false);
+        assert_eq!(ip.name, "country.MMDB");
+        assert!(matches!(ip.status, GeoFileStatus::Present(Some(time)) if time == modified));
     }
 }

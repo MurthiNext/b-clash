@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs, io,
     net::{Ipv4Addr, TcpListener, ToSocketAddrs},
     path::Path,
@@ -54,6 +55,10 @@ pub struct Config {
     pub geodata_mode: bool,
     pub geox_url: GeoUrls,
     pub proxy_groups: Option<Vec<ConfiguredGroup>>,
+    #[serde(deserialize_with = "provider_intervals")]
+    pub proxy_providers: BTreeMap<String, i64>,
+    #[serde(deserialize_with = "provider_intervals")]
+    pub rule_providers: BTreeMap<String, i64>,
     #[cfg(windows)]
     profile: Option<Value>,
 }
@@ -121,6 +126,27 @@ where
         .unwrap_or(false))
 }
 
+fn provider_intervals<'de, D>(deserializer: D) -> Result<BTreeMap<String, i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_mapping()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, provider)| {
+            let name = name.as_str()?;
+            let interval = provider.get("interval").and_then(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_str()?.trim().parse().ok())
+            });
+            Some((name.to_owned(), interval.unwrap_or_default()))
+        })
+        .collect())
+}
+
 impl Config {
     pub fn read(path: &Path) -> Result<Self, String> {
         let bytes = fs::read(path).map_err(|err| match err.kind() {
@@ -147,6 +173,14 @@ impl Config {
                 .get("proxy-groups")
                 .and_then(Value::as_sequence)
                 .is_some_and(|groups| groups.iter().any(has_merge))
+            || ["proxy-providers", "rule-providers"].iter().any(|key| {
+                document.get(*key).is_some_and(|providers| {
+                    has_merge(providers)
+                        || providers
+                            .as_mapping()
+                            .is_some_and(|mapping| mapping.values().any(has_merge))
+                })
+            })
         {
             document.apply_merge().map_err(parse_error)?;
             serde_yaml_ng::from_value::<Option<Self>>(document)
@@ -261,4 +295,39 @@ fn controller_address(scheme: &str, address: &str) -> Result<(Url, String), Stri
     }
     let url = Url::parse(&format!("{scheme}://{host}:{port}/")).map_err(|_| invalid())?;
     Ok((url, format!("{listener}:{port}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_intervals_read_merges_and_ignore_health_check_intervals() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.yaml");
+        fs::write(
+            &path,
+            r#"
+remote: &remote
+  type: http
+  interval: "120"
+proxy-providers:
+  subscription:
+    <<: *remote
+    health-check:
+      interval: 30
+rule-providers:
+  custom:
+    type: http
+  other:
+    <<: *remote
+    interval: 60
+"#,
+        )
+        .unwrap();
+        let config = Config::read(&path).unwrap();
+        assert_eq!(config.proxy_providers["subscription"], 120);
+        assert_eq!(config.rule_providers["custom"], 0);
+        assert_eq!(config.rule_providers["other"], 60);
+    }
 }

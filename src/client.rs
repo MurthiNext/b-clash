@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashSet},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -21,6 +22,7 @@ use tokio_tungstenite::{
 
 use crate::{
     config::Controller,
+    core::geo::{self, GeoConfig},
     i18n,
     model::{
         Catalog, Connections, CoreStatus, Dashboard, Feed, GLOBAL_GROUP, LOG_LIMIT, Log, Proxy,
@@ -91,6 +93,7 @@ impl Api {
     pub async fn observe(
         &self,
         source: &Source,
+        work: &Path,
         commands: &mut mpsc::Receiver<Selection>,
         modes: &mut mpsc::Receiver<RoutingMode>,
         tests: &mut mpsc::Receiver<TestRequest>,
@@ -124,18 +127,27 @@ impl Api {
             self.connections(source, recorder),
             self.poll(source, "providers/proxies", 4, |data| &mut data
                 .proxy_providers),
+            self.poll(source, "providers/rules", 4, |data| &mut data
+                .rule_providers),
             self.proxies(source, commands),
             self.latency_tests(source, tests),
-            self.routing_mode(source, modes),
+            self.watch_configs(source, work, modes),
             self.stream(source, "traffic", TRAFFIC),
             self.logs(source),
         );
     }
 
-    async fn routing_mode(&self, source: &Source, modes: &mut mpsc::Receiver<RoutingMode>) {
+    async fn watch_configs(
+        &self,
+        source: &Source,
+        work: &Path,
+        modes: &mut mpsc::Receiver<RoutingMode>,
+    ) {
         #[derive(Deserialize)]
         struct Configs {
             mode: RoutingMode,
+            #[serde(flatten)]
+            geo: GeoConfig,
         }
 
         let address = self
@@ -148,8 +160,19 @@ impl Api {
         loop {
             tokio::select! {
                 _ = refresh.tick() => {
-                    let result = self.get::<Configs>("configs").await.map(|config| config.mode);
-                    source.update(|data| data.routing_mode.update(result));
+                    match self.get::<Configs>("configs").await {
+                        Ok(config) => {
+                            let geo = geo::resources(work, config.geo);
+                            source.update(|data| {
+                                data.routing_mode.update(Ok(config.mode));
+                                data.geo.update(Ok(geo));
+                            });
+                        }
+                        Err(error) => source.update(|data| {
+                            data.routing_mode.update(Err(error.clone()));
+                            data.geo.update(Err(error));
+                        }),
+                    }
                 }
                 mode = modes.recv() => {
                     let Some(mode) = mode else { return };

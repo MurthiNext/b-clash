@@ -1,4 +1,4 @@
-mod geo;
+pub(crate) mod geo;
 mod install;
 mod net;
 mod process;
@@ -241,7 +241,7 @@ async fn supervise(
                 continue;
             }
             command = actions.recv() => command,
-            () = api.observe(&source, &mut selections, &mut modes, &mut tests, &mut traffic) => None,
+            () = api.observe(&source, &paths.work, &mut selections, &mut modes, &mut tests, &mut traffic) => None,
         };
         reset(&source, CoreStatus::Stopping);
         traffic.finish_session(&source);
@@ -385,6 +385,8 @@ async fn start(
     #[cfg(windows)]
     let store_fake_ip = config.stores_fake_ip();
     let proxy_groups = config.proxy_groups.take().unwrap_or_default();
+    let proxy_update_intervals = std::mem::take(&mut config.proxy_providers);
+    let rule_update_intervals = std::mem::take(&mut config.rule_providers);
     let binary = paths.binary();
     verify_kernel(&binary)?;
     match geo::complete(&paths.work, &config, source, proxy).await {
@@ -412,6 +414,8 @@ async fn start(
     source.update(|data| {
         data.core = CoreStatus::Starting;
         data.proxy_groups = proxy_groups;
+        data.proxy_update_intervals = proxy_update_intervals;
+        data.rule_update_intervals = rule_update_intervals;
     });
     let process = Process::spawn(
         &binary,

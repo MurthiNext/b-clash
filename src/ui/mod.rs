@@ -2,6 +2,7 @@ mod options;
 mod pages;
 mod proxies;
 mod proxy_icons;
+mod resources;
 mod table;
 mod test_button;
 mod theme;
@@ -67,6 +68,7 @@ enum Page {
     #[default]
     Proxies,
     Rules,
+    Resources,
     Logs,
     Connections,
     Traffic,
@@ -74,12 +76,13 @@ enum Page {
 }
 
 impl Page {
-    const NAVIGATION: [Self; 5] = [
+    const NAVIGATION: [Self; 6] = [
         Self::Proxies,
         Self::Rules,
         Self::Logs,
         Self::Connections,
         Self::Traffic,
+        Self::Resources,
     ];
 
     fn title(self) -> &'static str {
@@ -90,6 +93,7 @@ impl Page {
             Self::Connections => i18n::get("bclash.page.connections"),
             Self::Traffic => i18n::get("bclash.page.traffic"),
             Self::Options => i18n::get("bclash.page.options"),
+            Self::Resources => i18n::get("bclash.page.resources"),
         }
     }
 
@@ -101,6 +105,7 @@ impl Page {
             Self::Connections => Icon::External,
             Self::Traffic => Icon::Traffic,
             Self::Options => Icon::Options,
+            Self::Resources => Icon::Folder,
         }
     }
 }
@@ -379,6 +384,7 @@ impl App {
                                 &data.rules,
                                 &mut self.preferences.values.table_widths,
                             ),
+                            Page::Resources => resources::show(ui, palette, data),
                             Page::Logs => self.pages.logs(
                                 ui,
                                 palette,
