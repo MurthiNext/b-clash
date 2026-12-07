@@ -46,6 +46,22 @@ const TOAST_TEXT_X: f32 = 42.0;
 const TOAST_ICON_X: f32 = 22.5;
 const TOAST_TEXT_SIZE: f32 = 15.75;
 
+#[derive(Clone, Copy)]
+struct WindowFrame {
+    custom: bool,
+    maximized: bool,
+    native_hit_test: bool,
+}
+
+impl WindowFrame {
+    fn caption(self, ui: &egui::Ui, region: Rect) -> Rect {
+        if self.custom && !self.native_hit_test {
+            window_drag(ui, region, self.maximized);
+        }
+        region
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 enum Page {
     #[default]
@@ -208,9 +224,8 @@ impl App {
         ctx: &egui::Context,
         palette: Palette,
         data: &mut Dashboard,
-        custom_frame: bool,
-        maximized: bool,
-    ) {
+        frame: WindowFrame,
+    ) -> Rect {
         let width = (ctx.viewport_rect().width() * 0.32).clamp(120.0, 188.0);
         egui::SidePanel::left("sidebar")
             .exact_width(width)
@@ -236,9 +251,7 @@ impl App {
                 title.spacing_mut().item_spacing.x = 5.0;
                 title.image((self.logo.id(), Vec2::splat(18.0)));
                 title.label(RichText::new(i18n::get("bclash.app.name")).size(15.0));
-                if custom_frame {
-                    window_drag(ui, brand, maximized);
-                }
+                let caption = frame.caption(ui, brand);
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.add_space(12.0);
                     if widgets::list_item(
@@ -281,7 +294,9 @@ impl App {
                         }
                     });
                 });
-            });
+                caption
+            })
+            .inner
     }
 
     fn workspace(
@@ -289,9 +304,8 @@ impl App {
         ui: &mut egui::Ui,
         palette: Palette,
         data: &mut Dashboard,
-        custom_frame: bool,
-        maximized: bool,
-    ) {
+        frame: WindowFrame,
+    ) -> Rect {
         palette.paint_panel(ui, ui.max_rect());
         let ctx = ui.ctx().clone();
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -300,8 +314,11 @@ impl App {
             && !self.options.searching()
             && !egui::Popup::is_any_open(&ctx)
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        let back = (custom_frame || in_options)
-            && title_bar(ui, palette, custom_frame, in_options, maximized);
+        let (back, caption) = if frame.custom || in_options {
+            title_bar(ui, palette, frame, in_options)
+        } else {
+            (false, Rect::NOTHING)
+        };
         if back || escape {
             self.navigate(&ctx, self.return_page, false);
         }
@@ -382,6 +399,7 @@ impl App {
         if open_core {
             self.navigate(&ctx, Page::Options, true);
         }
+        caption
     }
 
     fn elevate(&mut self, ctx: &egui::Context) {
@@ -436,12 +454,16 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
         }
-        let custom_frame = !previous.system_frame;
-        if custom_frame {
+        let frame = WindowFrame {
+            custom: !previous.system_frame,
+            maximized,
+            native_hit_test: desktop::SUPPORTED && self.tray.is_some(),
+        };
+        if frame.custom && !frame.native_hit_test {
             window_resize(ctx, maximized);
         }
         let dashboard = self.managed.dashboard.clone();
-        {
+        let drag_regions = {
             let mut data = dashboard.lock().expect("Dashboard lock poisoned");
             self.owns_instance = data.owns_instance;
             if self.revision != data.revision {
@@ -449,12 +471,11 @@ impl eframe::App for App {
                 self.pages.reset_session();
                 self.proxy_icons.clear();
             }
-            self.sidebar(ctx, palette, &mut data, custom_frame, maximized);
-            egui::CentralPanel::default()
+            let sidebar_caption = self.sidebar(ctx, palette, &mut data, frame);
+            let title_caption = egui::CentralPanel::default()
                 .frame(Frame::new().fill(palette.sidebar))
-                .show(ctx, |ui| {
-                    self.workspace(ui, palette, &mut data, custom_frame, maximized);
-                });
+                .show(ctx, |ui| self.workspace(ui, palette, &mut data, frame))
+                .inner;
             let toast_bottom = if self.page == Page::Proxies
                 && matches!(data.core, CoreStatus::Running)
                 && data.proxies.value.is_some()
@@ -464,7 +485,8 @@ impl eframe::App for App {
                 TOAST_BOTTOM
             };
             show_toasts(ctx, &mut data, toast_bottom);
-        }
+            [sidebar_caption, title_caption]
+        };
         if self.preferences.values.github_proxy != previous.github_proxy {
             self.managed
                 .set_github_proxy(self.preferences.values.github_proxy);
@@ -487,6 +509,9 @@ impl eframe::App for App {
         }
         if values.zoom != previous.zoom {
             ctx.set_zoom_factor(values.scale());
+        }
+        if let Some(tray) = &self.tray {
+            tray.set_drag_regions((frame.custom && !values.system_frame).then_some(drag_regions));
         }
         if values.system_frame != previous.system_frame {
             ctx.send_viewport_cmd(ViewportCommand::Decorations(values.system_frame));
@@ -737,10 +762,9 @@ impl Drop for App {
 fn title_bar(
     ui: &mut egui::Ui,
     palette: Palette,
-    custom_frame: bool,
+    frame: WindowFrame,
     show_back: bool,
-    maximized: bool,
-) -> bool {
+) -> (bool, Rect) {
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), TITLE_HEIGHT),
         Sense::hover(),
@@ -780,7 +804,7 @@ fn title_bar(
         left = button.rect.right();
         back = button.clicked();
     }
-    if custom_frame {
+    let caption = if frame.custom {
         let mut end = ui.new_child(
             UiBuilder::new()
                 .id_salt("title-controls")
@@ -791,26 +815,24 @@ fn title_bar(
         if widgets::window_button(&mut end, WindowControl::Close, palette).clicked() {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
-        let maximize = if maximized {
+        let maximize = if frame.maximized {
             WindowControl::Restore
         } else {
             WindowControl::Maximize
         };
         if widgets::window_button(&mut end, maximize, palette).clicked() {
             ui.ctx()
-                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                .send_viewport_cmd(ViewportCommand::Maximized(!frame.maximized));
         }
         let minimize = widgets::window_button(&mut end, WindowControl::Minimize, palette);
         if minimize.clicked() {
             ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
         }
-        window_drag(
-            ui,
-            rect.with_min_x(left).with_max_x(minimize.rect.left()),
-            maximized,
-        );
-    }
-    back
+        frame.caption(ui, rect.with_min_x(left).with_max_x(minimize.rect.left()))
+    } else {
+        Rect::NOTHING
+    };
+    (back, caption)
 }
 
 fn window_drag(ui: &egui::Ui, region: Rect, maximized: bool) {
@@ -857,7 +879,7 @@ fn window_resize(ctx: &egui::Context, maximized: bool) {
         return;
     };
     let rect = ctx.viewport_rect();
-    let grip = 5.0;
+    let grip = desktop::WINDOW_RESIZE_GRIP;
     let horizontal = if pointer.x < rect.left() + grip {
         -1
     } else if pointer.x > rect.right() - grip {

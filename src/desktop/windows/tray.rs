@@ -1,32 +1,40 @@
-use std::{cell::Cell, io, mem::size_of, ptr};
+use std::{
+    cell::{Cell, RefCell},
+    io,
+    mem::size_of,
+    ptr,
+};
 
+use eframe::egui::{self, Rect, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::Gdi::ScreenToClient,
         UI::{
             Shell::{
                 DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
-                NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-                RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
+                NIM_SETFOCUS, NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4,
+                NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
-                AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, DestroyMenu,
-                GetCursorPos, HICON, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IsIconic, LoadIconW,
-                MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW, PostMessageW, RegisterWindowMessageW,
-                SW_HIDE, SW_RESTORE, SW_SHOW, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow,
-                ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-                WINDOWPOS, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_GETICON, WM_LBUTTONUP,
-                WM_NCDESTROY, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_WINDOWPOSCHANGING,
+                AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW,
+                DestroyMenu, DestroyWindow, GetClientRect, GetCursorPos, HICON, HTBOTTOM,
+                HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+                HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IsIconic, IsZoomed,
+                LoadIconW, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW, PostMessageW,
+                RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_SHOWWINDOW, SendMessageW,
+                SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                TrackPopupMenu, WINDOWPOS, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_GETICON,
+                WM_LBUTTONUP, WM_NCDESTROY, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_RBUTTONUP,
+                WM_WINDOWPOSCHANGING, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
     w,
 };
 
-use eframe::egui::ViewportCommand;
-
-use crate::i18n;
+use crate::{desktop::WINDOW_RESIZE_GRIP, i18n};
 
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SUBCLASS_ID: usize = 1;
@@ -36,9 +44,18 @@ pub struct Tray {
     state: Box<State>,
 }
 
+struct FrameRegions {
+    caption: [Rect; 2],
+    overlays: Vec<Rect>,
+    pixels_per_point: f32,
+}
+
 struct State {
-    ctx: eframe::egui::Context,
+    ctx: egui::Context,
     icon: NOTIFYICONDATAW,
+    menu_window: Cell<HWND>,
+    menu_open: Cell<bool>,
+    drag_regions: RefCell<Option<FrameRegions>>,
     taskbar_created: u32,
     wanted: Cell<bool>,
     registered: Cell<bool>,
@@ -75,6 +92,9 @@ impl Tray {
         let state = Box::new(State {
             ctx: cc.egui_ctx.clone(),
             icon,
+            menu_window: Cell::new(ptr::null_mut()),
+            menu_open: Cell::new(false),
+            drag_regions: RefCell::new(None),
             taskbar_created,
             wanted: Cell::new(false),
             registered: Cell::new(false),
@@ -129,6 +149,34 @@ impl Tray {
     pub fn exit_requested(&self) -> bool {
         self.state.quitting.get()
     }
+
+    pub fn set_drag_regions(&self, caption: Option<[Rect; 2]>) {
+        let ctx = &self.state.ctx;
+        self.state.drag_regions.replace(caption.map(|caption| {
+            // 菜单打开时，先让客户端收到点击以便关闭菜单。
+            let caption = if egui::Popup::is_any_open(ctx) {
+                [Rect::NOTHING; 2]
+            } else {
+                caption
+            };
+            let layers = ctx.memory(|memory| memory.areas().visible_layer_ids());
+            let overlays = layers
+                .into_iter()
+                .filter(|layer| layer.order > egui::Order::Background)
+                .filter_map(|layer| {
+                    let area = egui::AreaState::load(ctx, layer.id)?;
+                    let rect = area.rect();
+                    (area.interactable && caption.iter().any(|region| region.intersects(rect)))
+                        .then_some(rect)
+                })
+                .collect();
+            FrameRegions {
+                caption,
+                overlays,
+                pixels_per_point: ctx.pixels_per_point(),
+            }
+        }));
+    }
 }
 
 impl Drop for Tray {
@@ -137,12 +185,39 @@ impl Drop for Tray {
         if self.state.alive.get() {
             unsafe { RemoveWindowSubclass(self.state.icon.hWnd, Some(subclass), SUBCLASS_ID) };
         }
+        let menu_window = self.state.menu_window.get();
+        if !menu_window.is_null() {
+            unsafe { DestroyWindow(menu_window) };
+        }
     }
 }
 
 impl State {
     fn add(&self) -> io::Result<()> {
         if !self.registered.get() {
+            if self.menu_window.get().is_null() {
+                // 托盘菜单需要前台窗口；使用独立的隐藏窗口，避免激活主窗口。
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        WS_EX_TOOLWINDOW,
+                        w!("STATIC"),
+                        ptr::null(),
+                        WS_POPUP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        ptr::null(),
+                    )
+                };
+                if hwnd.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                self.menu_window.set(hwnd);
+            }
             if unsafe { Shell_NotifyIconW(NIM_ADD, &self.icon) } == 0 {
                 return Err(io::Error::other(i18n::get("bclash.tray.add_failed")));
             }
@@ -186,7 +261,13 @@ impl State {
     }
 
     fn menu(&self) {
-        match tray_menu(self.icon.hWnd) {
+        let owner = self.menu_window.get();
+        if owner.is_null() || self.menu_open.replace(true) {
+            return;
+        }
+        let command = tray_menu(owner);
+        self.menu_open.set(false);
+        match command {
             1 => self.show(),
             2 => {
                 let hwnd = self.icon.hWnd;
@@ -197,7 +278,9 @@ impl State {
                 // eframe 需要重绘才能处理关闭请求，但 Windows 不会为隐藏窗口安排常规重绘。
                 unsafe { PostMessageW(hwnd, WM_PAINT, 0, 0) };
             }
-            _ => {}
+            _ => {
+                unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &self.icon) };
+            }
         }
     }
 }
@@ -222,6 +305,16 @@ unsafe extern "system" fn subclass(
             }
             return 0;
         }
+        WM_NCHITTEST => {
+            let hit = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            if hit == HTCLIENT as LRESULT
+                && let Some(regions) = state.drag_regions.borrow().as_ref()
+            {
+                // 让系统直接处理标题栏和边缘，避开 winit 0.30 的拖动状态问题。
+                return frame_hit_test(hwnd, lparam, regions) as LRESULT;
+            }
+            return hit;
+        }
         WM_WINDOWPOSCHANGING if state.hidden.get() && lparam != 0 => {
             let position = unsafe { &mut *(lparam as *mut WINDOWPOS) };
             position.flags &= !SWP_SHOWWINDOW;
@@ -240,6 +333,48 @@ unsafe extern "system" fn subclass(
         _ => {}
     }
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+fn frame_hit_test(hwnd: HWND, lparam: LPARAM, regions: &FrameRegions) -> u32 {
+    let mut point = POINT {
+        x: lparam as i16 as i32,
+        y: (lparam >> 16) as i16 as i32,
+    };
+    if unsafe { ScreenToClient(hwnd, &mut point) } == 0 {
+        return HTCLIENT;
+    }
+    let pos = egui::pos2(point.x as f32, point.y as f32) / regions.pixels_per_point;
+    let mut client = RECT::default();
+    if unsafe { IsZoomed(hwnd) == 0 && GetClientRect(hwnd, &mut client) != 0 } {
+        let right = client.right as f32 / regions.pixels_per_point;
+        let bottom = client.bottom as f32 / regions.pixels_per_point;
+        let edge = match (
+            pos.x < WINDOW_RESIZE_GRIP,
+            pos.x >= right - WINDOW_RESIZE_GRIP,
+            pos.y < WINDOW_RESIZE_GRIP,
+            pos.y >= bottom - WINDOW_RESIZE_GRIP,
+        ) {
+            (true, _, true, _) => HTTOPLEFT,
+            (_, true, true, _) => HTTOPRIGHT,
+            (true, _, _, true) => HTBOTTOMLEFT,
+            (_, true, _, true) => HTBOTTOMRIGHT,
+            (true, _, _, _) => HTLEFT,
+            (_, true, _, _) => HTRIGHT,
+            (_, _, true, _) => HTTOP,
+            (_, _, _, true) => HTBOTTOM,
+            _ => HTCLIENT,
+        };
+        if edge != HTCLIENT {
+            return edge;
+        }
+    }
+    if regions.caption.iter().any(|region| region.contains(pos))
+        && !regions.overlays.iter().any(|overlay| overlay.contains(pos))
+    {
+        HTCAPTION
+    } else {
+        HTCLIENT
+    }
 }
 
 fn window_icon(hwnd: HWND) -> HICON {

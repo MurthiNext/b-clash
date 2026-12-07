@@ -6,6 +6,7 @@ pub use windows::{Tray, autostart_enabled, is_elevated, request_elevation, set_a
 use crate::i18n;
 
 pub const SUPPORTED: bool = cfg!(windows);
+pub const WINDOW_RESIZE_GRIP: f32 = 5.0;
 
 pub fn launch_context() -> std::io::Result<(std::path::PathBuf, bool)> {
     let directory = dirs::config_dir()
@@ -44,6 +45,8 @@ mod unsupported {
         pub fn exit_requested(&self) -> bool {
             false
         }
+
+        pub fn set_drag_regions(&self, _: Option<[eframe::egui::Rect; 2]>) {}
     }
 
     pub fn autostart_enabled() -> io::Result<bool> {
