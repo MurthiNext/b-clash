@@ -10,7 +10,7 @@ use crate::{
     desktop,
     domain::{BackendState, CoreStatus},
     i18n,
-    settings::{Accent, CloseBehavior, GithubProxy, Preferences, Settings, Theme},
+    settings::{Accent, CloseBehavior, GithubProxy, IpPuritySite, Preferences, Settings, Theme},
 };
 
 use super::{
@@ -70,8 +70,14 @@ impl Section {
                 Entry::CloseBehavior,
                 Entry::AutoElevate,
                 Entry::GithubProxy,
+                Entry::IpPuritySite,
             ],
-            Self::Appearance => &[Entry::Theme, Entry::Accent, Entry::Zoom],
+            Self::Appearance => &[
+                Entry::Theme,
+                Entry::Accent,
+                Entry::Zoom,
+                Entry::ShowIpPurity,
+            ],
             Self::Window => &[Entry::RememberSize, Entry::SystemFrame],
             Self::Core => &[Entry::Core],
             Self::Files => &[Entry::Config, Entry::ConfigDirectory, Entry::WorkDirectory],
@@ -86,6 +92,8 @@ enum Entry {
     CloseBehavior,
     AutoElevate,
     GithubProxy,
+    IpPuritySite,
+    ShowIpPurity,
     Accent,
     Zoom,
     Theme,
@@ -105,6 +113,8 @@ impl Entry {
             Self::CloseBehavior => i18n::get("bclash.options.entry.close_behavior"),
             Self::AutoElevate => i18n::get("bclash.options.entry.auto_elevate"),
             Self::GithubProxy => i18n::get("bclash.options.entry.github_proxy"),
+            Self::IpPuritySite => i18n::get("bclash.options.entry.ip_purity_site"),
+            Self::ShowIpPurity => i18n::get("bclash.options.entry.show_ip_purity"),
             Self::Accent => i18n::get("bclash.options.entry.accent"),
             Self::Zoom => i18n::get("bclash.options.entry.zoom"),
             Self::Theme => i18n::get("bclash.options.entry.theme"),
@@ -124,6 +134,8 @@ impl Entry {
             Self::CloseBehavior => "退出 托盘",
             Self::AutoElevate => "tun uac 提权 权限",
             Self::GithubProxy => "下载 加速 镜像 代理 github gh-proxy githubproxy releases raw",
+            Self::IpPuritySite => "ippure ping0 风控 出口",
+            Self::ShowIpPurity => "IP 风险 风控 分数",
             Self::Accent => "颜色 强调色 调色板 恢复默认 accent",
             Self::Zoom => "比例 dpi scale zoom",
             Self::Theme => "简约 深色 浅色 iridium dark light",
@@ -500,6 +512,22 @@ fn render_row(
                 }
             });
         }),
+        Entry::IpPuritySite => setting_row(ui, entry, |ui| {
+            widgets::select(
+                "ip-purity-site",
+                settings.ip_purity_site.label(),
+                SELECT_WIDTH.min(ui.available_width()),
+                colors,
+            )
+            .show_ui(ui, |ui| {
+                for site in IpPuritySite::ALL {
+                    ui.selectable_value(&mut settings.ip_purity_site, site, site.label());
+                }
+            });
+        }),
+        Entry::ShowIpPurity => {
+            widgets::toggle_row(ui, &mut settings.show_ip_purity, label, ROW_HEIGHT, colors)
+        }
         Entry::Accent => setting_row(ui, entry, |ui| {
             accent_picker(ui, colors, label, &mut settings.accent);
         }),

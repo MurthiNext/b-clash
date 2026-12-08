@@ -3,8 +3,13 @@ use eframe::egui::{
     RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
 };
 
-use super::theme::{CONTROL_RADIUS, ICON_FONT, Palette};
-use crate::i18n;
+use std::f32::consts::TAU;
+
+use super::{
+    PAGE_MARGIN_BOTTOM,
+    theme::{CONTROL_RADIUS, ICON_FONT, Palette},
+};
+use crate::{domain::TestProgress, i18n};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -27,6 +32,127 @@ pub enum Icon {
     Info = 0xf05a,
     Warning = 0xf071,
     Gauge = 0xf3fd,
+    Leaf = 0xf06c,
+}
+
+const FLOATING_SIZE: f32 = 52.0;
+const FLOATING_GAP: f32 = 12.0;
+const FLOATING_INSET: f32 = 8.0;
+pub(super) const FLOATING_TOAST_CLEARANCE: f32 =
+    PAGE_MARGIN_BOTTOM + FLOATING_INSET + FLOATING_SIZE + 8.0;
+
+pub(super) fn floating_actions<R>(ui: &Ui, right: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let bottom = ui.max_rect().bottom() - FLOATING_INSET;
+    egui::Area::new(egui::Id::new("proxy-floating-actions"))
+        .fixed_pos(Pos2::new(
+            right - 2.0 * FLOATING_SIZE - FLOATING_GAP,
+            bottom - FLOATING_SIZE,
+        ))
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            ui.spacing_mut().item_spacing.x = FLOATING_GAP;
+            ui.horizontal(contents).inner
+        })
+        .inner
+}
+
+pub(super) fn floating_test(
+    ui: &mut Ui,
+    colors: Palette,
+    icon: Icon,
+    label: &str,
+    hint: String,
+    progress: Option<&TestProgress>,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(FLOATING_SIZE), Sense::click());
+    let busy = progress.is_some();
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, !busy, label));
+    let motion = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() && !busy,
+        0.14,
+    );
+    let painter = ui.painter();
+    let radius = 14.0;
+    painter.add(
+        egui::epaint::Shadow {
+            offset: [0, 3],
+            blur: (12.0 + 3.0 * motion).round() as u8,
+            spread: 0,
+            color: Color32::from_black_alpha((60.0 + 30.0 * motion).round() as u8),
+        }
+        .as_shape(rect, radius),
+    );
+    let fill = colors
+        .surface
+        .lerp_to_gamma(colors.overlay, 0.035 + 0.05 * motion);
+    let border = if response.has_focus() {
+        colors.accent_text
+    } else {
+        colors
+            .line
+            .lerp_to_gamma(colors.overlay, 0.08 + 0.06 * motion)
+    };
+    painter.rect(
+        rect,
+        radius,
+        fill,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+    let tint = if let Some(progress) = progress {
+        floating_progress(ui, &response, rect.center(), colors, progress);
+        colors.muted
+    } else {
+        colors.secondary.lerp_to_gamma(colors.text, motion)
+    };
+    icon.paint(ui, rect.center(), 15.0, tint);
+    let response = response.on_hover_text(hint);
+    !busy
+        && response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+}
+
+fn floating_progress(
+    ui: &Ui,
+    response: &Response,
+    center: Pos2,
+    colors: Palette,
+    progress: &TestProgress,
+) {
+    let radius = 17.0;
+    let painter = ui.painter();
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(1.5_f32, colors.overlay.gamma_multiply(0.14)),
+    );
+    let (start, sweep) = if progress.total == 0 {
+        ui.ctx().request_repaint();
+        (ui.input(|input| input.time) as f32 * 2.4, 0.16)
+    } else {
+        let fraction = ui.ctx().animate_value_with_time(
+            response.id.with("progress"),
+            progress.fraction(),
+            0.18,
+        );
+        (-TAU / 4.0, fraction.clamp(0.0, 1.0))
+    };
+    if sweep <= 0.0 {
+        return;
+    }
+    let steps = ((sweep * 96.0).ceil() as usize).max(2);
+    let points = (0..=steps)
+        .map(|step| {
+            let angle = start + TAU * sweep * step as f32 / steps as f32;
+            center + Vec2::new(angle.cos(), angle.sin()) * radius
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        Stroke::new(2.2_f32, colors.accent_text),
+    ));
 }
 
 impl Icon {

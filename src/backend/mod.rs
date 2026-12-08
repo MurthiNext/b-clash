@@ -4,6 +4,7 @@ mod config;
 mod context;
 mod geo;
 mod install;
+mod ippuretest;
 mod net;
 mod paths;
 mod process;

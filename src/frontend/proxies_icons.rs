@@ -28,7 +28,7 @@ fn http_client() -> Option<Client> {
         .ok()
 }
 
-pub(super) struct ProxyIcons {
+pub(super) struct ProxiesIcons {
     icons: HashMap<String, Icon>,
     base: PathBuf,
     runtime: Option<Runtime>,
@@ -53,7 +53,7 @@ impl Drop for Load {
     }
 }
 
-impl ProxyIcons {
+impl ProxiesIcons {
     pub(super) fn new(base: PathBuf, window: Weak<Context>) -> Self {
         Self {
             base,

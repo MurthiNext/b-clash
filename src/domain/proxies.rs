@@ -1,10 +1,39 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, net::IpAddr};
 
 use serde::{Deserialize, Serialize};
+
+use crate::i18n;
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub struct IpPurity {
+    pub ip: IpAddr,
+    pub risk: Option<u8>,
+}
+
+impl IpPurity {
+    pub fn score_label(&self) -> String {
+        self.risk
+            .and_then(|risk| 100_u8.checked_sub(risk))
+            .map_or_else(
+                || i18n::get("bclash.ippuretest.no_score").to_owned(),
+                |purity| format!("{purity}%"),
+            )
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct Catalog {
     pub proxies: BTreeMap<String, Proxy>,
+}
+
+impl Catalog {
+    pub(super) fn keep_health_from(&mut self, previous: &mut Self) {
+        for (name, proxy) in &mut self.proxies {
+            if let Some(previous) = previous.proxies.get_mut(name) {
+                proxy.swap_health(previous);
+            }
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -37,6 +66,17 @@ impl ProxyProviders {
 
     pub fn test_url(&self, name: &str) -> Option<&str> {
         self.by_name.get(name)?.test_url.as_deref()
+    }
+
+    pub(super) fn keep_health_from(&mut self, previous: &mut Self) {
+        for (name, entry) in &mut self.by_name {
+            if let Some(prior) = previous.by_name.get_mut(name)
+                && prior.provider == entry.provider
+                && let (Some(proxy), Some(previous)) = (&mut entry.proxy, &mut prior.proxy)
+            {
+                proxy.swap_health(previous);
+            }
+        }
     }
 }
 
@@ -163,6 +203,12 @@ impl Default for Proxy {
 }
 
 impl Proxy {
+    fn swap_health(&mut self, previous: &mut Self) {
+        std::mem::swap(&mut self.alive, &mut previous.alive);
+        std::mem::swap(&mut self.history, &mut previous.history);
+        std::mem::swap(&mut self.extra, &mut previous.extra);
+    }
+
     pub fn selectable(&self) -> bool {
         matches!(self.kind.as_str(), "Selector" | "URLTest" | "Fallback")
     }

@@ -90,7 +90,28 @@ pub struct Settings {
     pub close_behavior: CloseBehavior,
     pub auto_elevate: bool,
     pub github_proxy: GithubProxy,
+    pub ip_purity_site: IpPuritySite,
+    pub show_ip_purity: bool,
     pub table_widths: BTreeMap<String, Vec<u32>>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IpPuritySite {
+    #[default]
+    Ippure,
+    Ping0,
+}
+
+impl IpPuritySite {
+    pub const ALL: [Self; 2] = [Self::Ippure, Self::Ping0];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ippure => "ippure",
+            Self::Ping0 => "ping0",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +192,8 @@ impl Default for Settings {
             close_behavior: CloseBehavior::Exit,
             auto_elevate: false,
             github_proxy: GithubProxy::None,
+            ip_purity_site: IpPuritySite::default(),
+            show_ip_purity: false,
             table_widths: BTreeMap::new(),
         }
     }

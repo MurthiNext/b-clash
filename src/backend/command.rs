@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{domain::RoutingMode, settings::GithubProxy};
+use crate::{
+    domain::RoutingMode,
+    settings::{GithubProxy, IpPuritySite},
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Command {
@@ -9,7 +12,11 @@ pub enum Command {
     Download,
     Select(Selection),
     SwitchMode(RoutingMode),
-    Test(TestScope),
+    SpeedTest(TestScope),
+    IpPureTest {
+        scope: TestScope,
+        site: IpPuritySite,
+    },
     ClearLogs,
     SetGithubProxy(GithubProxy),
 }

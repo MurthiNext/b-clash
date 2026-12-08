@@ -151,6 +151,10 @@ where
 
 impl Config {
     pub fn read(path: &Path) -> Result<Self, String> {
+        Self::read_with_source(path).map(|(config, _)| config)
+    }
+
+    pub fn read_with_source(path: &Path) -> Result<(Self, Vec<u8>), String> {
         let bytes = fs::read(path).map_err(|err| match err.kind() {
             io::ErrorKind::NotFound => i18n::get("bclash.error.config_not_found").to_owned(),
             io::ErrorKind::PermissionDenied => {
@@ -158,12 +162,16 @@ impl Config {
             }
             _ => i18n::format("bclash.error.config_read", &[&err.kind()]),
         })?;
+        let config = Self::parse(&bytes)?;
+        Ok((config, bytes))
+    }
 
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
         let parse_error = |err: serde_yaml_ng::Error| match err.location() {
             Some(at) => i18n::format("bclash.error.yaml", &[&at.line(), &at.column()]),
             None => i18n::get("bclash.error.yaml_controller").to_owned(),
         };
-        let mut document: Value = serde_yaml_ng::from_slice(&bytes).map_err(parse_error)?;
+        let mut document: Value = serde_yaml_ng::from_slice(bytes).map_err(parse_error)?;
         let has_merge = |value: &Value| {
             value
                 .as_mapping()
@@ -189,7 +197,7 @@ impl Config {
                 .map(Option::unwrap_or_default)
                 .map_err(parse_error)
         } else {
-            serde_yaml_ng::from_slice::<Option<Self>>(&bytes)
+            serde_yaml_ng::from_slice::<Option<Self>>(bytes)
                 .map(Option::unwrap_or_default)
                 .map_err(parse_error)
         }

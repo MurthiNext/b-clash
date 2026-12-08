@@ -1,11 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{
     backend::{Command, Selection, TestScope},
     domain::{
-        BackendState, Catalog, ConfiguredGroup, GLOBAL_GROUP, Proxy, ProxyProviders, RoutingMode,
+        BackendState, Catalog, ConfiguredGroup, GLOBAL_GROUP, IpPurity, Proxy, ProxyProviders,
+        RoutingMode,
     },
     i18n,
+    settings::{IpPuritySite, Settings},
 };
 use eframe::egui::{
     Align, Align2, Button, Color32, CursorIcon, FontId, Label, Layout, Pos2, Rect, Response,
@@ -14,10 +16,10 @@ use eframe::egui::{
 };
 
 use super::{
-    BackendClient,
+    BackendClient, ippuretest,
     pages::{empty, feed_error, notice, waiting},
-    proxy_icons::ProxyIcons,
-    test_button,
+    proxies_icons::ProxiesIcons,
+    speedtest,
     theme::{self, Palette},
     widgets::{self, Icon},
 };
@@ -40,7 +42,8 @@ impl Proxies {
         colors: Palette,
         data: &BackendState,
         backend: &dyn BackendClient,
-        icons: &mut ProxyIcons,
+        icons: &mut ProxiesIcons,
+        settings: &Settings,
     ) {
         feed_error(ui, colors, &data.proxies);
         if let Some(error) = &data.switch_error {
@@ -109,6 +112,11 @@ impl Proxies {
                 .as_ref()
                 .filter(|_| data.proxy_providers.error.is_none()),
             tested: &data.tested,
+            purity_site: settings.ip_purity_site,
+            purity: settings
+                .show_ip_purity
+                .then(|| data.ip_purity.get(&settings.ip_purity_site))
+                .flatten(),
         };
         let ready = !data.switching && data.proxies.error.is_none();
         let width = ui.available_width();
@@ -155,22 +163,36 @@ impl Proxies {
             self.members(&mut member_ui, colors, &view, ready, data.switching, icons)
         };
 
-        if test_button::show(ui, colors, data.testing.as_ref(), content_right) {
-            let all = ui.input(|input| input.pointer.primary_clicked() && input.modifiers.shift);
-            let scope = if all {
-                TestScope::All
-            } else {
-                let group = &catalog.proxies[&self.group];
-                let member = view.hops(group).last().map_or("", |(name, _)| name);
-                TestScope::Selected {
-                    group: self.group.clone(),
-                    member: member.to_owned(),
+        let (purity_clicked, speed_clicked) = widgets::floating_actions(ui, content_right, |ui| {
+            let purity = ippuretest::show(ui, colors, data.ip_purity_testing.as_ref());
+            let speed = speedtest::show(ui, colors, data.testing.as_ref());
+            (purity, speed)
+        });
+        if purity_clicked || speed_clicked {
+            let scope = self.test_scope(ui, &view);
+            backend.send(if purity_clicked {
+                Command::IpPureTest {
+                    scope,
+                    site: settings.ip_purity_site,
                 }
-            };
-            backend.send(Command::Test(scope));
+            } else {
+                Command::SpeedTest(scope)
+            });
         }
         if let Some(selection) = selection {
             backend.send(Command::Select(selection));
+        }
+    }
+
+    fn test_scope(&self, ui: &Ui, view: &ProxyView<'_>) -> TestScope {
+        if ui.input(|input| input.pointer.primary_clicked() && input.modifiers.shift) {
+            return TestScope::All;
+        }
+        let group = &view.catalog.proxies[&self.group];
+        let member = view.hops(group).last().map_or("", |(name, _)| name);
+        TestScope::Selected {
+            group: self.group.clone(),
+            member: member.to_owned(),
         }
     }
 
@@ -188,7 +210,7 @@ impl Proxies {
         view: &ProxyView<'_>,
         ready: bool,
         switching: bool,
-        icons: &mut ProxyIcons,
+        icons: &mut ProxiesIcons,
     ) -> (Option<Selection>, f32) {
         let group = &view.catalog.proxies[&self.group];
         let mut available = 0;
@@ -366,7 +388,7 @@ fn group_list<'a>(
     view: &ProxyView<'_>,
     groups: &[(&'a String, &Proxy)],
     selected: &str,
-    icons: &mut ProxyIcons,
+    icons: &mut ProxiesIcons,
 ) -> Option<&'a str> {
     header_row(ui, "group-title", 28.0, |ui| {
         ui.label(theme::digits(
@@ -410,7 +432,7 @@ fn group_card(
     name: &str,
     group: &Proxy,
     active: bool,
-    icons: &mut ProxyIcons,
+    icons: &mut ProxiesIcons,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), GROUP_HEIGHT),
@@ -439,8 +461,15 @@ fn group_card(
 
     let left = rect.left() + 43.0;
     let right = rect.right() - 10.0;
-    let title = text_job(name, 14.0, colors.text);
-    paint_line(ui, left, right, rect.top() + 17.0, title);
+    let purity = view.purity(name, Some(group));
+    paint_node_name(
+        ui,
+        colors,
+        Pos2::new(left, rect.top() + 17.0),
+        right,
+        name,
+        purity,
+    );
 
     let latency = view.latency(name, Some(group), &group.test_url);
     let bottom = rect.bottom() - 17.0;
@@ -466,6 +495,9 @@ fn group_card(
                 ui.label(i18n::format("bclash.proxies.outbound", &[&route]));
             }
             ui.label(i18n::format("bclash.proxies.latency", &[&latency.label()]));
+            if let Some(result) = purity {
+                ui.label(ippuretest::details(view.purity_site, result));
+            }
         })
         .clicked()
 }
@@ -527,12 +559,14 @@ impl Member<'_> {
             );
             name_right = badge.left() - 8.0;
         }
-        paint_line(
+        let purity = view.purity(self.name, self.proxy);
+        paint_node_name(
             ui,
-            left,
+            colors,
+            Pos2::new(left, top),
             name_right,
-            top,
-            text_job(self.name, 14.0, colors.text),
+            self.name,
+            purity,
         );
 
         let kind = self
@@ -561,6 +595,9 @@ impl Member<'_> {
                     None => i18n::get("bclash.proxies.udp_unknown"),
                 };
                 ui.label(format!("{kind} · {udp} · {}", self.latency.label()));
+                if let Some(result) = purity {
+                    ui.label(ippuretest::details(view.purity_site, result));
+                }
                 if let Some(proxy) = self.proxy {
                     let route = view.route(proxy);
                     if !route.is_empty() {
@@ -584,6 +621,8 @@ struct ProxyView<'a> {
     configured: HashMap<&'a str, (usize, &'a ConfiguredGroup)>,
     providers: Option<&'a ProxyProviders>,
     tested: &'a HashMap<String, u16>,
+    purity_site: IpPuritySite,
+    purity: Option<&'a BTreeMap<String, IpPurity>>,
 }
 
 impl<'a> ProxyView<'a> {
@@ -626,6 +665,14 @@ impl<'a> ProxyView<'a> {
             .map(|(name, _)| name)
             .collect::<Vec<_>>()
             .join(" → ")
+    }
+
+    fn purity(&self, name: &str, proxy: Option<&'a Proxy>) -> Option<&IpPurity> {
+        let results = self.purity?;
+        let target = proxy
+            .and_then(|proxy| self.hops(proxy).last())
+            .map_or(name, |(name, _)| name);
+        results.get(target)
     }
 
     fn latency(&self, name: &str, proxy: Option<&'a Proxy>, test_url: &'a str) -> Latency {
@@ -748,14 +795,48 @@ fn append(job: &mut LayoutJob, text: &str, size: f32, color: Color32) {
     );
 }
 
-fn paint_line(ui: &Ui, left: f32, right: f32, center_y: f32, mut job: LayoutJob) {
-    if right <= left {
+fn paint_node_name(
+    ui: &Ui,
+    colors: Palette,
+    origin: Pos2,
+    right: f32,
+    name: &str,
+    purity: Option<&IpPurity>,
+) {
+    let title = text_job(name, 14.0, colors.text);
+    let Some(purity) = purity else {
+        paint_line(ui, origin.x, right, origin.y, title);
         return;
+    };
+    let painter = ui.painter();
+    let tint = colors.accent_text;
+    let badge = painter.layout_no_wrap(purity.score_label(), FontId::proportional(11.0), tint);
+    let badge_width = badge.size().x + 10.0;
+    let gap = 6.0;
+    let name_right = right - badge_width - gap;
+    if name_right - origin.x < 18.0 {
+        paint_line(ui, origin.x, right, origin.y, title);
+        return;
+    }
+    let badge_left = paint_line(ui, origin.x, name_right, origin.y, title) + gap;
+    let rect = Rect::from_min_size(
+        Pos2::new(badge_left, origin.y - 8.0),
+        Vec2::new(badge_width, 16.0),
+    );
+    painter.rect_filled(rect, 4, tint.gamma_multiply(0.16));
+    painter.galley(rect.center() - badge.size() * 0.5, badge, tint);
+}
+
+fn paint_line(ui: &Ui, left: f32, right: f32, center_y: f32, mut job: LayoutJob) -> f32 {
+    if right <= left {
+        return left;
     }
     job.wrap.max_width = right - left;
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     let galley = ui.painter().layout_job(job);
     let origin = Pos2::new(left, center_y - galley.size().y * 0.5);
+    let end = left + galley.size().x;
     ui.painter().galley(origin, galley, Color32::PLACEHOLDER);
+    end
 }

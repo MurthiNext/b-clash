@@ -111,7 +111,14 @@ impl Serialize for StateView<'_> {
             testing,
         );
         match self.1 {
-            Page::Proxies => fields!(proxy_groups, proxies, proxy_providers, tested),
+            Page::Proxies => fields!(
+                proxy_groups,
+                proxies,
+                proxy_providers,
+                tested,
+                ip_purity,
+                ip_purity_testing
+            ),
             Page::Resources => fields!(
                 proxy_providers,
                 rule_providers,
@@ -609,9 +616,9 @@ mod tests {
         backend::{Selection, TestScope},
         domain::{
             Catalog, Connections, CoreStatus, GeoConfig, GeoFile, GeoFileStatus, GeoResources,
-            ProxyProvidersResponse, RoutingMode, TestProgress,
+            IpPurity, ProxyProvidersResponse, RoutingMode, TestProgress,
         },
-        settings::GithubProxy,
+        settings::{GithubProxy, IpPuritySite},
     };
 
     #[test]
@@ -690,6 +697,18 @@ mod tests {
             available: 1,
         });
         state.tested.insert("node".into(), 120);
+        state.ip_purity_testing = Some(TestProgress::default());
+        state
+            .ip_purity
+            .entry(IpPuritySite::Ippure)
+            .or_default()
+            .insert(
+                "node".into(),
+                IpPurity {
+                    ip: "192.0.2.1".parse().unwrap(),
+                    risk: Some(25),
+                },
+            );
 
         for page in [
             Page::Proxies,
@@ -707,6 +726,7 @@ mod tests {
             assert!(matches!(decoded.core, CoreStatus::Running));
             assert_eq!(decoded.routing_mode.value, Some(RoutingMode::Rule));
             assert!(decoded.testing.is_some());
+            assert_eq!(decoded.ip_purity_testing.is_some(), page == Page::Proxies);
             let provider = decoded
                 .proxy_providers
                 .value
@@ -716,6 +736,10 @@ mod tests {
                 Page::Proxies => {
                     assert!(decoded.proxies.value.is_some());
                     assert_eq!(decoded.tested.get("node"), Some(&120));
+                    assert_eq!(
+                        decoded.ip_purity[&IpPuritySite::Ippure]["node"].risk,
+                        Some(25)
+                    );
                     assert!(provider.is_some());
                 }
                 Page::Resources => {
@@ -748,11 +772,15 @@ mod tests {
             }),
             Command::Select(Selection::Automatic { group: "G".into() }),
             Command::SwitchMode(RoutingMode::Global),
-            Command::Test(TestScope::Selected {
+            Command::SpeedTest(TestScope::Selected {
                 group: "G".into(),
                 member: "M".into(),
             }),
-            Command::Test(TestScope::All),
+            Command::SpeedTest(TestScope::All),
+            Command::IpPureTest {
+                scope: TestScope::All,
+                site: IpPuritySite::Ping0,
+            },
             Command::ClearLogs,
             Command::SetGithubProxy(GithubProxy::ProxyCc),
         ];
@@ -761,12 +789,19 @@ mod tests {
         assert_eq!(decoded.len(), commands.len());
         assert!(decoded.iter().any(|command| matches!(
             command,
-            Command::Test(TestScope::Selected { group, member }) if group == "G" && member == "M"
+            Command::SpeedTest(TestScope::Selected { group, member }) if group == "G" && member == "M"
         )));
         assert!(
             decoded
                 .iter()
-                .any(|command| matches!(command, Command::Test(TestScope::All)))
+                .any(|command| matches!(command, Command::SpeedTest(TestScope::All)))
         );
+        assert!(decoded.iter().any(|command| matches!(
+            command,
+            Command::IpPureTest {
+                scope: TestScope::All,
+                site: IpPuritySite::Ping0,
+            }
+        )));
     }
 }

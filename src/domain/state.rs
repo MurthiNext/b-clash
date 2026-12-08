@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+use crate::settings::IpPuritySite;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Catalog, ConfiguredGroup, Connections, CoreStatus, Feed, GeoResources, Log, LogLevel,
+    Catalog, ConfiguredGroup, Connections, CoreStatus, Feed, GeoResources, IpPurity, Log, LogLevel,
     ProxyProviders, RoutingMode, RuleProviders, Rules, TestProgress, Traffic, TrafficTotals,
     Version,
 };
@@ -42,4 +43,56 @@ pub struct BackendState {
     pub switch_error: Option<String>,
     pub testing: Option<TestProgress>,
     pub tested: HashMap<String, u16>,
+    pub ip_purity_testing: Option<TestProgress>,
+    pub ip_purity: BTreeMap<IpPuritySite, BTreeMap<String, IpPurity>>,
+}
+
+impl BackendState {
+    pub fn update_proxies(&mut self, mut result: Result<Catalog, String>) {
+        if self.testing.is_some()
+            && let (Ok(current), Some(previous)) = (&mut result, &mut self.proxies.value)
+        {
+            current.keep_health_from(previous);
+        }
+        self.proxies.update(result);
+    }
+
+    pub fn update_proxy_providers(&mut self, mut result: Result<ProxyProviders, String>) {
+        if self.testing.is_some()
+            && let (Ok(current), Some(previous)) = (&mut result, &mut self.proxy_providers.value)
+        {
+            current.keep_health_from(previous);
+        }
+        self.proxy_providers.update(result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polling_keeps_latency_during_speedtest_but_updates_selection() {
+        let snapshot = |now, delay| {
+            serde_json::from_value(serde_json::json!({
+                "proxies": { "group": { "now": now, "history": [{ "delay": delay }] } }
+            }))
+            .unwrap()
+        };
+        let mut state = BackendState::default();
+        state.update_proxies(Ok(snapshot("old", 120)));
+        state.testing = Some(TestProgress::default());
+        state.update_proxies(Ok(snapshot("new", 80)));
+
+        let group = &state.proxies.value.as_ref().unwrap().proxies["group"];
+        assert_eq!(group.now, "new");
+        assert_eq!(group.health(""), (true, Some(120)));
+
+        state.testing = None;
+        state.update_proxies(Ok(snapshot("new", 80)));
+        assert_eq!(
+            state.proxies.value.as_ref().unwrap().proxies["group"].health(""),
+            (true, Some(80))
+        );
+    }
 }

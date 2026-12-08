@@ -12,7 +12,7 @@ use super::{
     Command, Context, Paths,
     api::Api,
     config::{Config, LocalController},
-    geo, install,
+    geo, install, ippuretest,
     process::Process,
     traffic::TrafficRecorder,
 };
@@ -82,7 +82,7 @@ pub(crate) async fn run(
                 next = next_control(&mut commands, &context).await;
                 continue;
             }
-            command = api.observe(&context, &paths.work, &mut commands, &traffic) => command,
+            command = api.observe(&context, &paths, &mut commands, &traffic) => command,
         };
         reset(&context, CoreStatus::Stopping);
         finish_traffic(&traffic, &context);
@@ -166,7 +166,8 @@ fn apply_command(context: &Context, command: Command) {
         | Command::Download
         | Command::Select(_)
         | Command::SwitchMode(_)
-        | Command::Test(_) => {}
+        | Command::SpeedTest(_)
+        | Command::IpPureTest { .. } => {}
     }
 }
 
@@ -300,10 +301,11 @@ async fn start(
             .load(context, acquired.is_ok());
         *lock = Some(acquired?);
         context.update(|state| state.owns_instance = true);
+        ippuretest::load(paths, context);
     }
     init_config(&paths.config)
         .map_err(|err| i18n::format("bclash.error.config_init", &[&err.kind()]))?;
-    let mut config = Config::read(&paths.config)?;
+    let (mut config, config_source) = Config::read_with_source(&paths.config)?;
     #[cfg(windows)]
     let store_fake_ip = config.stores_fake_ip();
     let proxy_groups = config.proxy_groups.take().unwrap_or_default();
@@ -332,7 +334,7 @@ async fn start(
     let mut controller = config.controller()?;
     controller.check_listeners()?;
     let local = controller.local.take();
-    let api = Api::new(controller)?;
+    let api = Api::new(controller, config_source)?;
     context.update(|state| {
         state.core = CoreStatus::Starting;
         state.proxy_groups = proxy_groups;
@@ -370,11 +372,13 @@ fn reset(context: &Context, core: CoreStatus) {
         let session = state.session.wrapping_add(1);
         let owns_instance = state.owns_instance;
         let traffic_history = std::mem::take(&mut state.traffic_history);
+        let ip_purity = std::mem::take(&mut state.ip_purity);
         *state = BackendState {
             sequence,
             session,
             owns_instance,
             traffic_history,
+            ip_purity,
             core,
             ..BackendState::default()
         };

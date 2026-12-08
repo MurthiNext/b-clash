@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -17,7 +17,8 @@ use tokio_tungstenite::{
 };
 
 use super::{
-    Command, Context, Selection, TestScope, config::Controller, geo, traffic::TrafficRecorder,
+    Command, Context, Paths, Selection, TestScope, config::Controller, geo, ippuretest,
+    traffic::TrafficRecorder,
 };
 use crate::{
     domain::{
@@ -36,10 +37,11 @@ const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 pub struct Api {
     controller: Controller,
     http: reqwest::Client,
+    config_source: Arc<[u8]>,
 }
 
 impl Api {
-    pub fn new(controller: Controller) -> Result<Self, String> {
+    pub fn new(controller: Controller, config_source: Vec<u8>) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -47,13 +49,17 @@ impl Api {
             .timeout(Duration::from_secs(5))
             .build()
             .map_err(|_| i18n::get("bclash.error.controller_connect").to_owned())?;
-        Ok(Self { controller, http })
+        Ok(Self {
+            controller,
+            http,
+            config_source: config_source.into(),
+        })
     }
 
     pub async fn observe(
         &self,
         context: &Context,
-        work: &Path,
+        paths: &Arc<Paths>,
         commands: &mut mpsc::Receiver<Command>,
         recorder: &Arc<Mutex<TrafficRecorder>>,
     ) -> Option<Command> {
@@ -113,7 +119,7 @@ impl Api {
         {
             let api = self.clone();
             let context = context.clone();
-            let work = work.to_owned();
+            let work = paths.work.clone();
             tasks.spawn(async move { api.configs(context, work).await });
         }
         {
@@ -167,7 +173,7 @@ impl Api {
                                 });
                             }
                         }
-                        Command::Test(scope) => {
+                        Command::SpeedTest(scope) => {
                             let busy = context.state().testing.is_some();
                             if !busy {
                                 context.update(|state| {
@@ -175,7 +181,25 @@ impl Api {
                                 });
                                 let api = self.clone();
                                 let context = context.clone();
-                                tasks.spawn(async move { api.run_test(context, scope).await });
+                                tasks.spawn(async move { api.run_speedtest(context, scope).await });
+                            }
+                        }
+                        Command::IpPureTest { scope, site } => {
+                            let busy = context.state().ip_purity_testing.is_some();
+                            if !busy {
+                                context.update(|state| {
+                                    state.ip_purity_testing = Some(TestProgress::default());
+                                });
+                                let api = self.clone();
+                                let context = context.clone();
+                                let paths = Arc::clone(paths);
+                                tasks.spawn(async move {
+                                    let result = api.run_ip_purity_test(&context, &paths, scope, site).await;
+                                    context.update(|state| state.ip_purity_testing = None);
+                                    if let Err(error) = result {
+                                        context.notify(NoticeKind::Error, i18n::format("bclash.ippuretest.failed", &[&error]));
+                                    }
+                                });
                             }
                         }
                         Command::ClearLogs => context.clear_logs(),
@@ -215,7 +239,7 @@ impl Api {
                         }
                         Command::ClearLogs => context.clear_logs(),
                         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
-                        Command::Select(_) | Command::SwitchMode(_) | Command::Test(_) => {}
+                        Command::Select(_) | Command::SwitchMode(_) | Command::SpeedTest(_) | Command::IpPureTest { .. } => {}
                     }
                 }
                 _ = &mut retry => {
@@ -251,7 +275,7 @@ impl Api {
             state.switch_error = result.err();
         });
         let proxies = self.get("proxies").await;
-        context.update(|state| state.proxies.update(proxies));
+        context.update(|state| state.update_proxies(proxies));
     }
 
     async fn run_switch_mode(&self, context: Context, mode: RoutingMode) {
@@ -270,13 +294,60 @@ impl Api {
         });
     }
 
-    async fn run_test(&self, context: Context, scope: TestScope) {
+    async fn run_speedtest(&self, context: Context, scope: TestScope) {
         match scope {
             TestScope::Selected { group, member } => {
                 self.test_selected(&context, &group, member).await;
             }
             TestScope::All => self.test_all(&context).await,
         }
+    }
+
+    async fn run_ip_purity_test(
+        &self,
+        context: &Context,
+        paths: &Paths,
+        scope: TestScope,
+        site: crate::settings::IpPuritySite,
+    ) -> Result<(), String> {
+        let catalog = self.get::<Catalog>("proxies").await?;
+        let providers: ProxyProviders = self
+            .get::<ProxyProvidersResponse>("providers/proxies")
+            .await?
+            .into();
+        let targets = match scope {
+            TestScope::Selected { member, .. } => {
+                let local = catalog.proxies.get(&member);
+                let provider = providers
+                    .provider(&member)
+                    .filter(|_| local.is_none())
+                    .map(str::to_owned);
+                if member.is_empty()
+                    || local.is_some_and(|proxy| proxy.all.is_some() || is_group_kind(proxy))
+                    || (local.is_none() && provider.is_none())
+                {
+                    return Err(i18n::get("bclash.ippuretest.no_selection").to_owned());
+                }
+                vec![(member, provider)]
+            }
+            TestScope::All => test_targets(&catalog, &providers)
+                .into_iter()
+                .filter(|(name, target)| {
+                    target.provider.is_some() || catalog.proxies.contains_key(name)
+                })
+                .map(|(name, target)| (name, target.provider))
+                .collect(),
+        };
+        ippuretest::run(
+            paths,
+            context,
+            site,
+            &self.config_source,
+            &catalog,
+            &providers,
+            targets,
+        )
+        .await
     }
 
     async fn connections(&self, context: Context, recorder: Arc<Mutex<TrafficRecorder>>) {
@@ -309,7 +380,7 @@ impl Api {
                 .get::<ProxyProvidersResponse>("providers/proxies")
                 .await
                 .map(Into::into);
-            context.update(|state| state.proxy_providers.update(result));
+            context.update(|state| state.update_proxy_providers(result));
             time::sleep(Duration::from_secs(4)).await;
         }
     }
@@ -334,7 +405,7 @@ impl Api {
         loop {
             refresh.tick().await;
             let result = self.get("proxies").await;
-            context.update(|state| state.proxies.update(result));
+            context.update(|state| state.update_proxies(result));
         }
     }
 
@@ -388,7 +459,7 @@ impl Api {
     async fn test_selected(&self, context: &Context, group: &str, member: String) {
         if member.is_empty() {
             context.update(|state| state.testing = None);
-            context.notify(NoticeKind::Info, i18n::get("bclash.test.no_selection"));
+            context.notify(NoticeKind::Info, i18n::get("bclash.speedtest.no_selection"));
             return;
         }
 
@@ -416,7 +487,7 @@ impl Api {
                         context.update(|state| state.testing = None);
                         context.notify(
                             NoticeKind::Error,
-                            i18n::format("bclash.test.failed", &[&error]),
+                            i18n::format("bclash.speedtest.failed", &[&error]),
                         );
                         return;
                     }
@@ -436,7 +507,7 @@ impl Api {
                 i18n::get("bclash.proxies.latency_unavailable").to_owned(),
             )
         };
-        let text = i18n::format("bclash.test.selected_result", &[&result, &member]);
+        let text = i18n::format("bclash.speedtest.selected_result", &[&result, &member]);
         context.update(|state| {
             state.tested.insert(member, delay);
             state.testing = None;
@@ -451,7 +522,7 @@ impl Api {
                 context.update(|state| state.testing = None);
                 context.notify(
                     NoticeKind::Error,
-                    i18n::format("bclash.test.failed", &[&error]),
+                    i18n::format("bclash.speedtest.failed", &[&error]),
                 );
                 return;
             }
@@ -465,7 +536,7 @@ impl Api {
                 context.update(|state| state.testing = None);
                 context.notify(
                     NoticeKind::Error,
-                    i18n::format("bclash.test.failed", &[&error]),
+                    i18n::format("bclash.speedtest.failed", &[&error]),
                 );
                 return;
             }
@@ -473,11 +544,10 @@ impl Api {
         let targets = test_targets(&catalog, &providers);
         if targets.is_empty() {
             context.update(|state| state.testing = None);
-            context.notify(NoticeKind::Info, i18n::get("bclash.test.no_targets"));
+            context.notify(NoticeKind::Info, i18n::get("bclash.speedtest.no_targets"));
             return;
         }
         let total = targets.len();
-        let current: HashSet<String> = targets.keys().cloned().collect();
         context.update(|state| {
             state.testing = Some(TestProgress {
                 total,
@@ -486,6 +556,7 @@ impl Api {
         });
 
         let mut available = 0;
+        let mut updates = Vec::with_capacity(total);
         let mut results = stream::iter(targets.into_iter().map(|(name, target)| async move {
             let delay = self.delay(&name, &target).await.unwrap_or(0);
             (name, delay)
@@ -494,8 +565,8 @@ impl Api {
         while let Some((name, delay)) = results.next().await {
             let ok = delay > 0;
             available += usize::from(ok);
+            updates.push((name, delay));
             context.update(|state| {
-                state.tested.insert(name, delay);
                 if let Some(testing) = &mut state.testing {
                     testing.done += 1;
                     testing.available += usize::from(ok);
@@ -510,13 +581,13 @@ impl Api {
             .map(Into::into);
         context.update(|state| {
             state.testing = None;
-            state.tested.retain(|name, _| current.contains(name));
-            state.proxies.update(proxies);
-            state.proxy_providers.update(providers);
+            state.tested.extend(updates);
+            state.update_proxies(proxies);
+            state.update_proxy_providers(providers);
         });
         context.notify(
             NoticeKind::Info,
-            i18n::format("bclash.test.completed", &[&available, &total]),
+            i18n::format("bclash.speedtest.completed", &[&available, &total]),
         );
     }
 
@@ -529,7 +600,7 @@ impl Api {
         if matches!(name, "" | "." | "..")
             || matches!(target.provider.as_deref(), Some("" | "." | ".."))
         {
-            return Err(i18n::get("bclash.test.invalid_name").to_owned());
+            return Err(i18n::get("bclash.speedtest.invalid_name").to_owned());
         }
         let mut endpoint = self.controller.endpoint.clone();
         {
@@ -558,7 +629,7 @@ impl Api {
             .map(|body| body.delay)
             .map_err(|err| {
                 if err.is_decode() {
-                    i18n::get("bclash.test.decode").to_owned()
+                    i18n::get("bclash.speedtest.decode").to_owned()
                 } else {
                     http_error(err)
                 }

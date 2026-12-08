@@ -1,11 +1,12 @@
 mod backend;
+mod ippuretest;
 mod options;
 mod pages;
 mod proxies;
-mod proxy_icons;
+mod proxies_icons;
 mod resources;
+mod speedtest;
 mod table;
-mod test_button;
 mod theme;
 mod toasts;
 mod widgets;
@@ -29,7 +30,7 @@ use crate::{
 pub use self::backend::{BackendClient, LocalBackend};
 use options::Options;
 use pages::Pages;
-use proxy_icons::ProxyIcons;
+use proxies_icons::ProxiesIcons;
 use theme::Palette;
 use toasts::Toasts;
 use widgets::{Icon, Transition, WindowControl};
@@ -172,7 +173,7 @@ struct App<'a> {
     _repaint: Arc<egui::Context>,
     logo: TextureHandle,
     transition: Transition,
-    proxy_icons: ProxyIcons,
+    proxies_icons: ProxiesIcons,
     toasts: Toasts,
     exiting: bool,
     palette: Palette,
@@ -219,7 +220,7 @@ impl<'a> App<'a> {
         );
         let repaint = backend.attach(&cc.egui_ctx);
         let paths = backend.paths();
-        let proxy_icons = ProxyIcons::new(
+        let proxies_icons = ProxiesIcons::new(
             paths
                 .config
                 .parent()
@@ -236,7 +237,7 @@ impl<'a> App<'a> {
             _repaint: repaint,
             logo,
             transition: Transition::default(),
-            proxy_icons,
+            proxies_icons,
             toasts: Toasts::default(),
             exiting: false,
             palette,
@@ -412,7 +413,8 @@ impl<'a> App<'a> {
                                 palette,
                                 data,
                                 self.backend,
-                                &mut self.proxy_icons,
+                                &mut self.proxies_icons,
+                                &self.preferences.values,
                             ),
                             Page::Rules => self.state.pages.rules(
                                 ui,
@@ -513,7 +515,7 @@ impl eframe::App for App<'_> {
         if self.state.session != data.session {
             self.state.session = data.session;
             self.state.pages.reset_session();
-            self.proxy_icons.clear();
+            self.proxies_icons.clear();
         }
         self.owns_instance = data.owns_instance;
         let drag_regions = {
@@ -528,7 +530,7 @@ impl eframe::App for App<'_> {
             && matches!(data.core, CoreStatus::Running)
             && data.proxies.value.is_some()
         {
-            test_button::TOAST_CLEARANCE
+            widgets::FLOATING_TOAST_CLEARANCE
         } else {
             TOAST_BOTTOM
         };
