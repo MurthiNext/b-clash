@@ -1,4 +1,5 @@
 use std::{
+    fs::File,
     io,
     path::Path,
     process::{ExitStatus, Stdio},
@@ -23,6 +24,7 @@ impl Process {
         work: &Path,
         config: &Path,
         local: Option<&LocalController>,
+        log: Option<&Path>,
         #[cfg(windows)] store_fake_ip: bool,
     ) -> io::Result<Self> {
         let mut command = Command::new(binary);
@@ -33,9 +35,15 @@ impl Process {
             .arg(config)
             .current_dir(work)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
             .kill_on_drop(true);
+        if let Some(path) = log {
+            let stdout = File::create(path)?;
+            command
+                .stdout(Stdio::from(stdout.try_clone()?))
+                .stderr(Stdio::from(stdout));
+        } else {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
         for (key, _) in std::env::vars_os() {
             let name = key.to_string_lossy().to_ascii_uppercase();
             if name.starts_with("CLASH_OVERRIDE_")

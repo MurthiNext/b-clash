@@ -25,6 +25,9 @@ use crate::{
 const IPPURE_URL: &str = "https://my.ippure.com/v1/info";
 const PING0_URL: &str = "https://ping0.cc/";
 const TIMEOUT: Duration = Duration::from_secs(12);
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+const LOG_TAIL_LINES: usize = 5;
+const LOG_TAIL_CHARS: usize = 600;
 const CONCURRENCY: usize = 8;
 const MAX_RESPONSE: usize = 1024 * 1024;
 const CACHE: &str = "ip-purity.json";
@@ -67,24 +70,41 @@ pub(super) async fn run(
         address,
         password,
     } = probe.map_err(|error| i18n::format("bclash.ippuretest.prepare", &[&error.kind()]))?;
+    let log = staging.path().join("startup.log");
     let mut process = Process::spawn(
         &paths.binary(),
         staging.path(),
         &path,
         None,
+        Some(&log),
         #[cfg(windows)]
         false,
     )
     .await
     .map_err(|error| i18n::format("bclash.ippuretest.prepare", &[&error.kind()]))?;
-    let ready = time::timeout(Duration::from_secs(5), async {
+    let ready = time::timeout(START_TIMEOUT, async {
         while TcpStream::connect(address).await.is_err() {
             time::sleep(Duration::from_millis(80)).await;
         }
     });
-    tokio::select! {
-        result = ready => result.map_err(|_| i18n::get("bclash.ippuretest.start").to_owned())?,
-        _ = process.wait() => return Err(i18n::get("bclash.ippuretest.start").to_owned()),
+    let ready = tokio::select! {
+        biased;
+        status = process.wait() => {
+            let reason = match status {
+                Ok(status) => i18n::format("bclash.ippuretest.start_exit", &[&status]),
+                Err(error) => i18n::format("bclash.ippuretest.start_exit", &[&error.kind()]),
+            };
+            return Err(startup_error(reason, &log));
+        }
+        result = ready => result.is_ok(),
+    };
+    if !ready {
+        let _ = process.stop().await;
+        let reason = i18n::format(
+            "bclash.ippuretest.start_timeout",
+            &[&START_TIMEOUT.as_secs()],
+        );
+        return Err(startup_error(reason, &log));
     }
 
     let total = targets.len();
@@ -149,6 +169,30 @@ pub(super) async fn run(
     }
     context.notify(NoticeKind::Success, message);
     Ok(())
+}
+
+fn startup_error(reason: String, log: &Path) -> String {
+    let message = i18n::format("bclash.ippuretest.start", &[&reason]);
+    match log_tail(log) {
+        Some(tail) => format!("{message}\n{tail}"),
+        None => message,
+    }
+}
+
+fn log_tail(path: &Path) -> Option<String> {
+    let text = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
+    let lines: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(LOG_TAIL_LINES);
+    let tail: String = lines[start..]
+        .join("\n")
+        .chars()
+        .take(LOG_TAIL_CHARS)
+        .collect();
+    (!tail.is_empty()).then_some(tail)
 }
 
 fn save(
@@ -311,7 +355,8 @@ fn prepare(
         to_yaml(json!({"store-selected": false, "store-fake-ip": false})),
     );
     config.insert("mode".into(), "rule".into());
-    config.insert("log-level".into(), "silent".into());
+    // 保留错误日志，启动失败时可以从临时日志中提取原因。
+    config.insert("log-level".into(), "error".into());
     let path = staging.path().join("config.yaml");
     serde_yaml_ng::to_writer(File::create(&path)?, &config)
         .map_err(|_| io::ErrorKind::InvalidData)?;
@@ -560,6 +605,15 @@ mod tests {
             i18n::get("bclash.ippuretest.no_score")
         );
         assert!(parse_ping0(r#"<div class="challenge"></div>"#).is_none());
+    }
+
+    #[test]
+    fn startup_log_tail_keeps_only_the_most_recent_lines() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "1\n2\n3\n4\n5\n6\nfatal: boom\n").unwrap();
+        let tail = log_tail(file.path()).unwrap();
+        assert!(tail.starts_with("3\n"));
+        assert!(tail.ends_with("fatal: boom"));
     }
 
     #[test]
