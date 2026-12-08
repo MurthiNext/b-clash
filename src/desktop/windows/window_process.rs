@@ -707,6 +707,7 @@ mod tests {
                 IpPurity {
                     ip: "192.0.2.1".parse().unwrap(),
                     risk: Some(25),
+                    tested_at: 1_765_000_000,
                 },
             );
 
@@ -739,6 +740,10 @@ mod tests {
                     assert_eq!(
                         decoded.ip_purity[&IpPuritySite::Ippure]["node"].risk,
                         Some(25)
+                    );
+                    assert_eq!(
+                        decoded.ip_purity[&IpPuritySite::Ippure]["node"].tested_at,
+                        1_765_000_000
                     );
                     assert!(provider.is_some());
                 }

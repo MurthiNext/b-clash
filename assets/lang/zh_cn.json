@@ -104,6 +104,7 @@
     "bclash.ippuretest.completed": "纯净度测试完成：%s / %s 个节点获得结果",
     "bclash.ippuretest.no_score": "无评分",
     "bclash.ippuretest.details": "%s · 出口 %s · 纯净度 %s",
+    "bclash.ippuretest.tested_at": "测试于 %s",
     "bclash.ippuretest.cache_read": "无法读取纯净度结果：%s",
     "bclash.ippuretest.cache_write": "无法保存纯净度结果：%s",
 

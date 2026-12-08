@@ -1,3 +1,4 @@
+use chrono::{DateTime, Local, Utc};
 use eframe::egui::Ui;
 
 use crate::{
@@ -10,6 +11,8 @@ use super::{
     theme::Palette,
     widgets::{self, Icon},
 };
+
+const TIME_FORMAT: &str = "%Y-%m-%d %H:%M";
 
 pub(super) fn show(ui: &mut Ui, colors: Palette, testing: Option<&TestProgress>) -> bool {
     let shortcuts = i18n::get("bclash.ippuretest.shortcuts");
@@ -35,8 +38,22 @@ pub(super) fn show(ui: &mut Ui, colors: Palette, testing: Option<&TestProgress>)
 }
 
 pub(super) fn details(site: IpPuritySite, result: &IpPurity) -> String {
-    i18n::format(
+    let details = i18n::format(
         "bclash.ippuretest.details",
         &[&site.label(), &result.ip, &result.score_label()],
+    );
+    if result.tested_at == 0 {
+        return details;
+    }
+    let Some(time) = i64::try_from(result.tested_at)
+        .ok()
+        .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
+    else {
+        return details;
+    };
+    let time = time.with_timezone(&Local).format(TIME_FORMAT);
+    format!(
+        "{details}\n{}",
+        i18n::format("bclash.ippuretest.tested_at", &[&time])
     )
 }

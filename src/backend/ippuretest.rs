@@ -4,7 +4,8 @@ use std::{
     io::{self, BufReader, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener},
     path::{Path, PathBuf},
-    time::Duration,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use futures_util::{StreamExt, stream};
@@ -45,24 +46,30 @@ pub(super) async fn run(
     paths: &Paths,
     context: &Context,
     site: IpPuritySite,
-    config_source: &[u8],
-    catalog: &Catalog,
-    providers: &ProxyProviders,
+    config_source: Arc<[u8]>,
+    catalog: Catalog,
+    providers: ProxyProviders,
     targets: Vec<(String, Option<String>)>,
 ) -> Result<(), String> {
     if targets.is_empty() {
         return Err(i18n::get("bclash.ippuretest.no_targets").to_owned());
     }
+    let root = paths.work.clone();
+    let probe_targets = targets.clone();
+    let probe = tokio::task::spawn_blocking(move || {
+        prepare(&root, &config_source, &catalog, &providers, &probe_targets)
+    })
+    .await
+    .map_err(|error| i18n::format("bclash.ippuretest.prepare", &[&error]))?;
     let ProbeConfig {
-        work,
+        work: staging,
         path,
         address,
         password,
-    } = prepare(paths, config_source, catalog, providers, &targets)
-        .map_err(|error| i18n::format("bclash.ippuretest.prepare", &[&error.kind()]))?;
+    } = probe.map_err(|error| i18n::format("bclash.ippuretest.prepare", &[&error.kind()]))?;
     let mut process = Process::spawn(
         &paths.binary(),
-        work.path(),
+        staging.path(),
         &path,
         None,
         #[cfg(windows)]
@@ -129,7 +136,12 @@ pub(super) async fn run(
         i18n::format("bclash.ippuretest.completed", &[&count, &total])
     };
     context.update(|state| state.ip_purity.entry(site).or_default().extend(results));
-    if let Err(error) = save(paths, context) {
+    let results = context.state().ip_purity.clone();
+    let config_dir = paths.config_dir.clone();
+    let saved = tokio::task::spawn_blocking(move || save(&config_dir, &results))
+        .await
+        .unwrap_or_else(|error| Err(io::Error::other(error)));
+    if let Err(error) = saved {
         context.notify(
             NoticeKind::Error,
             i18n::format("bclash.ippuretest.cache_write", &[&error.kind()]),
@@ -139,13 +151,15 @@ pub(super) async fn run(
     Ok(())
 }
 
-fn save(paths: &Paths, context: &Context) -> io::Result<()> {
-    let results = context.state().ip_purity.clone();
-    let mut staged = tempfile::NamedTempFile::new_in(&paths.config_dir)?;
-    serde_json::to_writer(&mut staged, &results)?;
+fn save(
+    config_dir: &Path,
+    results: &BTreeMap<IpPuritySite, BTreeMap<String, IpPurity>>,
+) -> io::Result<()> {
+    let mut staged = tempfile::NamedTempFile::new_in(config_dir)?;
+    serde_json::to_writer(&mut staged, results)?;
     staged.flush()?;
     staged.as_file().sync_all()?;
-    staged.persist(paths.config_dir.join(CACHE))?;
+    staged.persist(config_dir.join(CACHE))?;
     Ok(())
 }
 
@@ -157,15 +171,15 @@ struct ProbeConfig {
 }
 
 fn prepare(
-    paths: &Paths,
+    root: &Path,
     config_source: &[u8],
     catalog: &Catalog,
     providers: &ProxyProviders,
     targets: &[(String, Option<String>)],
 ) -> io::Result<ProbeConfig> {
-    let work = tempfile::Builder::new()
+    let staging = tempfile::Builder::new()
         .prefix("ippure-")
-        .tempdir_in(&paths.work)?;
+        .tempdir_in(root)?;
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let address = socket.local_addr()?;
     let mut random = [0; 24];
@@ -205,7 +219,7 @@ fn prepare(
     }
     for (key, directory) in [("proxy-providers", "proxies"), ("rule-providers", "rules")] {
         if let Some(entries) = config.get_mut(key).and_then(Value::as_mapping_mut) {
-            stage_providers(entries, &paths.work, work.path(), directory)?;
+            stage_providers(entries, root, staging.path(), directory)?;
         }
     }
     for file in [
@@ -217,9 +231,13 @@ fn prepare(
         "ASN.mmdb",
         "BundleMRS.7z",
     ] {
-        let source = paths.work.join(file);
+        let source = root.join(file);
         if source.is_file() {
-            fs::copy(source, work.path().join(file))?;
+            let target = staging.path().join(file);
+            // geo 数据库只读，硬链接避免每次测试复制几十 MB。
+            if fs::hard_link(&source, &target).is_err() {
+                fs::copy(&source, target)?;
+            }
         }
     }
 
@@ -294,11 +312,11 @@ fn prepare(
     );
     config.insert("mode".into(), "rule".into());
     config.insert("log-level".into(), "silent".into());
-    let path = work.path().join("config.yaml");
+    let path = staging.path().join("config.yaml");
     serde_yaml_ng::to_writer(File::create(&path)?, &config)
         .map_err(|_| io::ErrorKind::InvalidData)?;
     Ok(ProbeConfig {
-        work,
+        work: staging,
         path,
         address,
         password,
@@ -459,21 +477,37 @@ async fn query(
                 .map(|info| IpPurity {
                     ip: info.ip,
                     risk: info.risk,
+                    tested_at: 0,
                 })
         }
         IpPuritySite::Ping0 => {
             let page = std::str::from_utf8(&body).map_err(|_| decode())?;
             match parse_ping0(page) {
-                None if page.contains("window.x") || page.contains("jskey") => {
+                None if is_ping0_challenge(page) => {
                     return Err(i18n::get("bclash.ippuretest.ping0_verification").to_owned());
                 }
                 result => result,
             }
         }
     };
-    result
+    let mut result = result
         .filter(|result| result.risk.is_none_or(|risk| risk <= 100))
-        .ok_or_else(decode)
+        .ok_or_else(decode)?;
+    result.tested_at = unix_now();
+    Ok(result)
+}
+
+fn is_ping0_challenge(page: &str) -> bool {
+    ["window.x", "jskey", "cf-turnstile", "AliyunCaptchaConfig"]
+        .iter()
+        .any(|marker| page.contains(marker))
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn parse_ping0(page: &str) -> Option<IpPurity> {
@@ -499,7 +533,11 @@ fn parse_ping0(page: &str) -> Option<IpPurity> {
         ),
         None => None,
     };
-    Some(IpPurity { ip, risk })
+    Some(IpPurity {
+        ip,
+        risk,
+        tested_at: 0,
+    })
 }
 
 #[cfg(test)]
@@ -522,5 +560,16 @@ mod tests {
             i18n::get("bclash.ippuretest.no_score")
         );
         assert!(parse_ping0(r#"<div class="challenge"></div>"#).is_none());
+    }
+
+    #[test]
+    fn ping0_recognizes_the_turnstile_challenge_page() {
+        let page = r#"<div id="captcha-element" class="cf-turnstile" data-sitekey="key"></div>
+            <script>window.AliyunCaptchaConfig = { region: "cn" };</script>"#;
+        assert!(parse_ping0(page).is_none());
+        assert!(is_ping0_challenge(page));
+        assert!(!is_ping0_challenge(
+            "<script>window.ip = '192.0.2.1'</script>"
+        ));
     }
 }

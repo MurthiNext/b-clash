@@ -342,9 +342,9 @@ impl Api {
             paths,
             context,
             site,
-            &self.config_source,
-            &catalog,
-            &providers,
+            Arc::clone(&self.config_source),
+            catalog,
+            providers,
             targets,
         )
         .await
