@@ -16,7 +16,9 @@ use tokio_tungstenite::{
     },
 };
 
-use super::{Command, Context, Selection, config::Controller, geo, traffic::TrafficRecorder};
+use super::{
+    Command, Context, Selection, TestScope, config::Controller, geo, traffic::TrafficRecorder,
+};
 use crate::{
     domain::{
         BackendState, Catalog, Connections, CoreStatus, Feed, GLOBAL_GROUP, GeoConfig, LOG_LIMIT,
@@ -165,7 +167,7 @@ impl Api {
                                 });
                             }
                         }
-                        Command::Test => {
+                        Command::Test(scope) => {
                             let busy = context.state().testing.is_some();
                             if !busy {
                                 context.update(|state| {
@@ -173,7 +175,7 @@ impl Api {
                                 });
                                 let api = self.clone();
                                 let context = context.clone();
-                                tasks.spawn(async move { api.run_test(context).await });
+                                tasks.spawn(async move { api.run_test(context, scope).await });
                             }
                         }
                         Command::ClearLogs => context.clear_logs(),
@@ -213,7 +215,7 @@ impl Api {
                         }
                         Command::ClearLogs => context.clear_logs(),
                         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
-                        Command::Select(_) | Command::SwitchMode(_) | Command::Test => {}
+                        Command::Select(_) | Command::SwitchMode(_) | Command::Test(_) => {}
                     }
                 }
                 _ = &mut retry => {
@@ -268,8 +270,13 @@ impl Api {
         });
     }
 
-    async fn run_test(&self, context: Context) {
-        self.test_all(&context).await;
+    async fn run_test(&self, context: Context, scope: TestScope) {
+        match scope {
+            TestScope::Selected { group, member } => {
+                self.test_selected(&context, &group, member).await;
+            }
+            TestScope::All => self.test_all(&context).await,
+        }
     }
 
     async fn connections(&self, context: Context, recorder: Arc<Mutex<TrafficRecorder>>) {
@@ -378,6 +385,65 @@ impl Api {
         self.send(request).await.map(|_| ())
     }
 
+    async fn test_selected(&self, context: &Context, group: &str, member: String) {
+        if member.is_empty() {
+            context.update(|state| state.testing = None);
+            context.notify(NoticeKind::Info, i18n::get("bclash.test.no_selection"));
+            return;
+        }
+
+        let (target, group_url) = {
+            let state = context.state();
+            let catalog = state.proxies.value.as_ref();
+            let group_url = catalog
+                .and_then(|catalog| catalog.proxies.get(group))
+                .map_or("", |group| group.test_url.trim());
+            let local = catalog.and_then(|catalog| catalog.proxies.get(&member));
+            let providers = state.proxy_providers.value.as_ref();
+            let known = local.is_some() || providers.is_some_and(|p| p.provider(&member).is_some());
+            let target = known.then(|| test_target(&member, local, providers, group_url));
+            (target, group_url.to_owned())
+        };
+        let target = match target {
+            Some(target) => target,
+            None => {
+                let providers: ProxyProviders = match self
+                    .get::<ProxyProvidersResponse>("providers/proxies")
+                    .await
+                {
+                    Ok(providers) => providers.into(),
+                    Err(error) => {
+                        context.update(|state| state.testing = None);
+                        context.notify(
+                            NoticeKind::Error,
+                            i18n::format("bclash.test.failed", &[&error]),
+                        );
+                        return;
+                    }
+                };
+                test_target(&member, None, Some(&providers), &group_url)
+            }
+        };
+        let delay = self.delay(&member, &target).await.unwrap_or(0);
+        let (kind, result) = if delay > 0 {
+            (
+                NoticeKind::Success,
+                i18n::format("bclash.common.milliseconds", &[&delay]),
+            )
+        } else {
+            (
+                NoticeKind::Error,
+                i18n::get("bclash.proxies.latency_unavailable").to_owned(),
+            )
+        };
+        let text = i18n::format("bclash.test.selected_result", &[&result, &member]);
+        context.update(|state| {
+            state.tested.insert(member, delay);
+            state.testing = None;
+        });
+        context.notify(kind, text);
+    }
+
     async fn test_all(&self, context: &Context) {
         let catalog = match self.get::<Catalog>("proxies").await {
             Ok(catalog) => catalog,
@@ -460,6 +526,11 @@ impl Api {
             delay: u16,
         }
 
+        if matches!(name, "" | "." | "..")
+            || matches!(target.provider.as_deref(), Some("" | "." | ".."))
+        {
+            return Err(i18n::get("bclash.test.invalid_name").to_owned());
+        }
         let mut endpoint = self.controller.endpoint.clone();
         {
             let mut segments = endpoint
@@ -667,27 +738,34 @@ fn collect_group(
         if proxy.is_some_and(|proxy| is_builtin(proxy) || is_group_kind(proxy)) {
             continue;
         }
-        let provider = if local.is_some() {
-            None
-        } else {
-            providers.provider(name).map(str::to_owned)
-        };
-        let url = proxy
-            .map(|proxy| proxy.test_url.trim())
-            .filter(|url| !url.is_empty())
-            .or_else(|| {
-                provider
-                    .as_deref()
-                    .and_then(|_| providers.test_url(name))
-                    .map(str::trim)
-                    .filter(|url| !url.is_empty())
-            })
-            .or_else(|| (!group_url.is_empty()).then_some(group_url))
-            .unwrap_or(DEFAULT_TEST_URL);
-        targets.entry(name.clone()).or_insert_with(|| TestTarget {
-            url: url.to_owned(),
-            provider,
-        });
+        targets
+            .entry(name.clone())
+            .or_insert_with(|| test_target(name, local, Some(providers), group_url));
+    }
+}
+
+fn test_target(
+    name: &str,
+    local: Option<&Proxy>,
+    providers: Option<&ProxyProviders>,
+    group_url: &str,
+) -> TestTarget {
+    let providers = providers.filter(|_| local.is_none());
+    let proxy = local.or_else(|| providers?.get(name));
+    let url = proxy
+        .map(|proxy| proxy.test_url.trim())
+        .filter(|url| !url.is_empty())
+        .or_else(|| {
+            providers?
+                .test_url(name)
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+        })
+        .or_else(|| (!group_url.is_empty()).then_some(group_url))
+        .unwrap_or(DEFAULT_TEST_URL);
+    TestTarget {
+        url: url.to_owned(),
+        provider: providers.and_then(|providers| providers.provider(name).map(str::to_owned)),
     }
 }
 

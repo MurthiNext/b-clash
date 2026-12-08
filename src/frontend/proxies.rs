@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    backend::{Command, Selection},
+    backend::{Command, Selection, TestScope},
     domain::{
         BackendState, Catalog, ConfiguredGroup, GLOBAL_GROUP, Proxy, ProxyProviders, RoutingMode,
     },
@@ -155,10 +155,19 @@ impl Proxies {
             self.members(&mut member_ui, colors, &view, ready, data.switching, icons)
         };
 
-        if test_button::show(ui, colors, data.testing.as_ref(), content_right)
-            && data.testing.is_none()
-        {
-            backend.send(Command::Test);
+        if test_button::show(ui, colors, data.testing.as_ref(), content_right) {
+            let all = ui.input(|input| input.pointer.primary_clicked() && input.modifiers.shift);
+            let scope = if all {
+                TestScope::All
+            } else {
+                let group = &catalog.proxies[&self.group];
+                let member = view.hops(group).last().map_or("", |(name, _)| name);
+                TestScope::Selected {
+                    group: self.group.clone(),
+                    member: member.to_owned(),
+                }
+            };
+            backend.send(Command::Test(scope));
         }
         if let Some(selection) = selection {
             backend.send(Command::Select(selection));

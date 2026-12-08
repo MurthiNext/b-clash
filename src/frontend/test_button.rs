@@ -39,7 +39,7 @@ fn button(ui: &mut Ui, colors: Palette, testing: Option<&TestProgress>) -> bool 
             if busy {
                 i18n::get("bclash.test.running")
             } else {
-                i18n::get("bclash.test.all")
+                i18n::get("bclash.test.selected")
             },
         )
     });
@@ -86,15 +86,20 @@ fn button(ui: &mut Ui, colors: Palette, testing: Option<&TestProgress>) -> bool 
     };
     Icon::Gauge.paint(ui, rect.center(), 15.0, tint);
 
-    let hint = match testing {
-        Some(testing) if testing.total == 0 => i18n::get("bclash.test.preparing").to_owned(),
-        Some(testing) => i18n::format(
-            "bclash.test.progress",
-            &[&testing.done, &testing.total, &testing.available],
-        ),
-        None => i18n::get("bclash.test.all").to_owned(),
+    let hint = i18n::get("bclash.test.shortcuts");
+    let response = if let Some(testing) = testing {
+        let status = if testing.total == 0 {
+            i18n::get("bclash.test.running").to_owned()
+        } else {
+            i18n::format(
+                "bclash.test.progress",
+                &[&testing.done, &testing.total, &testing.available],
+            )
+        };
+        response.on_hover_text(format!("{hint}\n{status}"))
+    } else {
+        response.on_hover_text(hint)
     };
-    let response = response.on_hover_text(hint);
     if busy {
         false
     } else {

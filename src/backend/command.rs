@@ -9,9 +9,15 @@ pub enum Command {
     Download,
     Select(Selection),
     SwitchMode(RoutingMode),
-    Test,
+    Test(TestScope),
     ClearLogs,
     SetGithubProxy(GithubProxy),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum TestScope {
+    Selected { group: String, member: String },
+    All,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

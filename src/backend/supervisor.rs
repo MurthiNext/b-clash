@@ -166,7 +166,7 @@ fn apply_command(context: &Context, command: Command) {
         | Command::Download
         | Command::Select(_)
         | Command::SwitchMode(_)
-        | Command::Test => {}
+        | Command::Test(_) => {}
     }
 }
 

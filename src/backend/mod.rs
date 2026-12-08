@@ -10,7 +10,7 @@ mod process;
 mod supervisor;
 mod traffic;
 
-pub use command::{Command, Selection};
+pub use command::{Command, Selection, TestScope};
 pub use paths::Paths;
 
 use std::{

@@ -76,12 +76,15 @@
     "bclash.proxies.latency_unknown": "暂无数据",
 
     "bclash.test.running": "正在测速",
-    "bclash.test.all": "测速全部代理节点",
-    "bclash.test.preparing": "正在准备测速…",
+    "bclash.test.selected": "测速选中节点",
+    "bclash.test.shortcuts": "左键测速选中节点\nShift+左键测速所有节点",
     "bclash.test.progress": "正在测速：%s / %s 个节点 · 可用 %s",
     "bclash.test.failed": "无法开始测速：%s",
     "bclash.test.no_targets": "没有可测速的节点",
+    "bclash.test.no_selection": "当前代理组没有选中的节点",
     "bclash.test.completed": "测速完成：%s / %s 个节点可用",
+    "bclash.test.selected_result": "测速结果：%s · %s",
+    "bclash.test.invalid_name": "节点或代理集名称无法用于测速",
     "bclash.test.decode": "测速返回了无法识别的数据",
 
     "bclash.rules.loading": "正在读取规则…",

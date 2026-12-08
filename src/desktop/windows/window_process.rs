@@ -606,7 +606,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        backend::Selection,
+        backend::{Selection, TestScope},
         domain::{
             Catalog, Connections, CoreStatus, GeoConfig, GeoFile, GeoFileStatus, GeoResources,
             ProxyProvidersResponse, RoutingMode, TestProgress,
@@ -748,12 +748,25 @@ mod tests {
             }),
             Command::Select(Selection::Automatic { group: "G".into() }),
             Command::SwitchMode(RoutingMode::Global),
-            Command::Test,
+            Command::Test(TestScope::Selected {
+                group: "G".into(),
+                member: "M".into(),
+            }),
+            Command::Test(TestScope::All),
             Command::ClearLogs,
             Command::SetGithubProxy(GithubProxy::ProxyCc),
         ];
         let bytes = serde_json::to_vec(&commands).unwrap();
         let decoded: Vec<Command> = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(decoded.len(), commands.len());
+        assert!(decoded.iter().any(|command| matches!(
+            command,
+            Command::Test(TestScope::Selected { group, member }) if group == "G" && member == "M"
+        )));
+        assert!(
+            decoded
+                .iter()
+                .any(|command| matches!(command, Command::Test(TestScope::All)))
+        );
     }
 }
