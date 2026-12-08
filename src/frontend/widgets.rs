@@ -156,6 +156,29 @@ fn floating_progress(
 }
 
 impl Icon {
+    pub const ALL: [Self; 20] = [
+        Self::Proxy,
+        Self::Rules,
+        Self::Logs,
+        Self::Traffic,
+        Self::Options,
+        Self::Search,
+        Self::Folder,
+        Self::External,
+        Self::Download,
+        Self::Minimize,
+        Self::Window,
+        Self::Close,
+        Self::Home,
+        Self::Appearance,
+        Self::Core,
+        Self::Check,
+        Self::Info,
+        Self::Warning,
+        Self::Gauge,
+        Self::Leaf,
+    ];
+
     pub fn glyph(self) -> char {
         char::from_u32(self as u32).expect("Invalid icon code point")
     }
@@ -528,5 +551,23 @@ impl Transition {
             contents(ui)
         })
         .inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Icon;
+
+    #[test]
+    fn icon_font_covers_every_icon() {
+        let face = ttf_parser::Face::parse(include_bytes!("../../assets/fonts/BClashSolid.ttf"), 0)
+            .expect("invalid icon font");
+        for icon in Icon::ALL {
+            assert!(
+                face.glyph_index(icon.glyph()).is_some(),
+                "missing icon U+{:04X}",
+                icon as u32
+            );
+        }
     }
 }

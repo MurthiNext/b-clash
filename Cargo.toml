@@ -30,6 +30,9 @@ tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 [build-dependencies]
 embed-resource = "3"
 
+[dev-dependencies]
+ttf-parser = "0.25"
+
 [target.'cfg(windows)'.dependencies]
 memmap2 = "0.9"
 raw-window-handle = "0.6"

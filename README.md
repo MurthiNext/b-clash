@@ -7,3 +7,11 @@
 ```sh
 cargo build --release --locked
 ```
+
+若修改了图标或 `assets/fonts/digits.txt`，需要：
+
+```sh
+python -m pip install fonttools
+python tools/fonts.py
+cargo test
+```

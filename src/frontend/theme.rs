@@ -421,3 +421,37 @@ pub fn digits(text: impl Into<String>, size: f32, color: Color32) -> egui::RichT
         .font(FontId::new(size, FontFamily::Name(DIGIT_FONT.into())))
         .color(color)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn digit_font_covers_documented_characters() {
+        let face = ttf_parser::Face::parse(
+            include_bytes!("../../assets/fonts/BarlowCondensed-Digits.ttf"),
+            0,
+        )
+        .expect("invalid digit font");
+        for character in include_str!("../../assets/fonts/digits.txt")
+            .trim_end()
+            .chars()
+        {
+            assert!(
+                face.glyph_index(character).is_some(),
+                "missing digit character {character:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn digit_font_uses_tabular_figures() {
+        let face = ttf_parser::Face::parse(
+            include_bytes!("../../assets/fonts/BarlowCondensed-Digits.ttf"),
+            0,
+        )
+        .expect("invalid digit font");
+        for character in '0'..='9' {
+            let glyph = face.glyph_index(character).expect("missing digit");
+            assert_eq!(face.glyph_hor_advance(glyph), Some(475), "{character}");
+        }
+    }
+}

@@ -431,6 +431,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "ttf-parser",
  "windows-sys 0.61.2",
  "zip",
 ]
