@@ -578,7 +578,7 @@ impl Member<'_> {
         let delay = self.latency.paint(ui, Pos2::new(right, bottom), colors);
         let mut details = text_job(kind, 11.5, colors.muted);
         if udp == Some(true) {
-            append(&mut details, "  ·  UDP", 11.5, colors.accent_text);
+            append(&mut details, "  UDP", 11.5, colors.accent_text);
         }
         if let Some((outbound, _)) = self.proxy.and_then(|proxy| view.hops(proxy).last()) {
             append(&mut details, "  →  ", 11.5, colors.muted);
@@ -594,7 +594,7 @@ impl Member<'_> {
                     Some(false) => i18n::get("bclash.proxies.udp_unsupported"),
                     None => i18n::get("bclash.proxies.udp_unknown"),
                 };
-                ui.label(format!("{kind} · {udp} · {}", self.latency.label()));
+                ui.label(format!("{kind}  {udp}  {}", self.latency.label()));
                 if let Some(result) = purity {
                     ui.label(ippuretest::details(view.purity_site, result));
                 }

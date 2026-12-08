@@ -407,10 +407,7 @@ impl Pages {
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = widgets::CONTROL_HEIGHT;
             for group in TrafficGroup::ALL {
-                let tab = ui.selectable_value(&mut self.traffic_group, group, group.label());
-                if group == TrafficGroup::Processes {
-                    tab.on_hover_text(i18n::get("bclash.traffic.process_hint"));
-                }
+                ui.selectable_value(&mut self.traffic_group, group, group.label());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 widgets::search(
@@ -422,7 +419,6 @@ impl Pages {
                 );
             });
         });
-        widgets::caption(ui, i18n::get("bclash.traffic.note"), colors);
 
         let (entries, unknown) = self.traffic_group.entries(totals);
         let query = self.traffic_search.trim().to_lowercase();

@@ -39,7 +39,7 @@ impl Connection {
         if self.rule_payload.is_empty() {
             return self.rule.clone();
         }
-        format!("{} · {}", self.rule, self.rule_payload)
+        format!("{}, {}", self.rule, self.rule_payload)
     }
 }
 

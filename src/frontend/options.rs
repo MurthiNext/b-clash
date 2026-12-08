@@ -867,7 +867,7 @@ fn stage(ui: &mut Ui, colors: Palette, data: &BackendState) {
             ui.label(
                 RichText::new(i18n::format(
                     "bclash.core.stage.extras",
-                    &[index, count, label],
+                    &[label, index, count],
                 ))
                 .color(colors.muted),
             );

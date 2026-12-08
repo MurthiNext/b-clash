@@ -346,6 +346,7 @@ async fn start(
         &paths.work,
         &paths.config,
         local.as_ref(),
+        None,
         #[cfg(windows)]
         store_fake_ip,
     )
