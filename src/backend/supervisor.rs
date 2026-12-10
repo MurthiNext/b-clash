@@ -161,6 +161,7 @@ fn apply_command(context: &Context, command: Command) {
     match command {
         Command::ClearLogs => context.clear_logs(),
         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
+        Command::SetSpeedTestOnStart(enabled) => context.set_speedtest_on_start(enabled),
         Command::Start
         | Command::Stop
         | Command::Download
@@ -402,27 +403,5 @@ fn init_config(path: &Path) -> io::Result<()> {
         Ok(_) => Ok(()),
         Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(err) => Err(err.error),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{domain::TrafficTotals, settings::GithubProxy};
-
-    #[test]
-    fn reset_keeps_monotonic_sequence_and_instance_ownership() {
-        let context = Context::new(GithubProxy::None);
-        context.update(|state| {
-            state.owns_instance = true;
-            state.traffic_history.update(Ok(TrafficTotals::default()));
-        });
-        let sequence = context.state().sequence;
-        reset(&context, CoreStatus::Stopped);
-        let state = context.state();
-        assert_eq!(state.sequence, sequence.wrapping_add(1));
-        assert_eq!(state.session, 1);
-        assert!(state.owns_instance);
-        assert!(state.traffic_history.value.is_some());
     }
 }

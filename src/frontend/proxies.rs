@@ -163,11 +163,14 @@ impl Proxies {
             self.members(&mut member_ui, colors, &view, ready, data.switching, icons)
         };
 
-        let (purity_clicked, speed_clicked) = widgets::floating_actions(ui, content_right, |ui| {
-            let purity = ippuretest::show(ui, colors, data.ip_purity_testing.as_ref());
-            let speed = speedtest::show(ui, colors, data.testing.as_ref());
-            (purity, speed)
-        });
+        let show_purity = settings.show_ip_purity;
+        let (purity_clicked, speed_clicked) =
+            widgets::floating_actions(ui, content_right, 1 + usize::from(show_purity), |ui| {
+                let purity =
+                    show_purity && ippuretest::show(ui, colors, data.ip_purity_testing.as_ref());
+                let speed = speedtest::show(ui, colors, data.testing.as_ref());
+                (purity, speed)
+            });
         if purity_clicked || speed_clicked {
             let scope = self.test_scope(ui, &view);
             backend.send(if purity_clicked {

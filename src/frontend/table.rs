@@ -47,8 +47,7 @@ pub(super) fn show(
 ) {
     let scrollbar_width = ui.spacing().scroll.allocated_width();
     let available = (ui.available_width() - scrollbar_width).max(0.0);
-    let mut preferred = column_widths(columns, preferences.get(id).map(Vec::as_slice), available);
-    let widths = fit_widths(&preferred, available);
+    let widths = column_widths(columns, preferences.get(id).map(Vec::as_slice), available);
     let last = widths.len() - 1;
     let content_width = table_width(&widths) + scrollbar_width;
     let mut resized = None;
@@ -95,38 +94,47 @@ pub(super) fn show(
                 .body(add_body);
 
             let mut x = header.left() - COLUMN_GAP * 0.5;
-            for (index, (&width, &preferred_width)) in
-                widths[..last].iter().zip(&preferred).enumerate()
-            {
-                x += width as f32 + COLUMN_GAP;
-                if let Some(width) =
-                    resize_handle(ui, id, index, header, x, preferred_width, colors)
-                {
-                    resized = Some((index, width));
+            for index in 0..last {
+                x += widths[index] as f32 + COLUMN_GAP;
+                if let Some((left, right)) = resize_handle(
+                    ui,
+                    id,
+                    index,
+                    header,
+                    x,
+                    widths[index],
+                    widths[index + 1],
+                    colors,
+                ) {
+                    resized = Some((index, left, right));
                 }
             }
         });
 
-    if let Some((index, width)) = resized {
-        preferred[index] = width;
-        preferred.truncate(last);
-        preferences.insert(id.to_owned(), preferred);
+    if let Some((index, left, right)) = resized {
+        let mut widths = widths;
+        widths[index] = left;
+        widths[index + 1] = right;
+        preferences.insert(id.to_owned(), widths);
         ui.ctx().request_repaint();
     }
 }
 
 fn column_widths(columns: &[TableColumn], saved: Option<&[u32]>, available: f32) -> Vec<u32> {
     let mut widths: Vec<_> = columns.iter().map(|column| column.width).collect();
-    let last = columns.len() - 1;
-    if let Some(saved) = saved.filter(|saved| saved.len() == last || saved.len() == columns.len()) {
-        for (width, &saved) in widths[..last].iter_mut().zip(saved) {
+    if let Some(saved) = saved.filter(|saved| !saved.is_empty() && saved.len() <= columns.len()) {
+        for (width, &saved) in widths.iter_mut().zip(saved) {
             *width = saved.clamp(MIN_WIDTH, MAX_WIDTH);
         }
-    } else if let Some(index) = columns[..last].iter().position(|column| column.fill) {
-        let extra = (available - table_width(&widths)).max(0.0) as u32;
-        widths[index] = widths[index].saturating_add(extra).min(MAX_WIDTH);
     }
-    widths
+    fit_widths(&widths, available, fill_index(columns))
+}
+
+fn fill_index(columns: &[TableColumn]) -> usize {
+    columns
+        .iter()
+        .position(|column| column.fill)
+        .unwrap_or(columns.len() - 1)
 }
 
 fn table_width(widths: &[u32]) -> f32 {
@@ -137,26 +145,25 @@ fn column_spacing(count: usize) -> f32 {
     COLUMN_GAP * count.saturating_sub(1) as f32
 }
 
-fn fit_widths(widths: &[u32], available: f32) -> Vec<u32> {
+fn fit_widths(widths: &[u32], available: f32, fill: usize) -> Vec<u32> {
     let budget = (available - column_spacing(widths.len())).max(0.0) as u32;
     let total: u32 = widths.iter().sum();
     let minimum = MIN_WIDTH * widths.len() as u32;
     let mut fitted = widths.to_vec();
-    let last = widths.len() - 1;
     if budget < minimum {
         return fitted;
     }
     if total > budget {
-        // 末列优先保留默认宽度，同时给前面的列留下可分配空间。
-        let last_minimum = widths[last].min(MIN_WIDTH + (budget - minimum) / 2);
-        let minimum = minimum - MIN_WIDTH + last_minimum;
         let room = budget - minimum;
         let flexible = total - minimum;
-        for width in &mut fitted[..last] {
+        for width in &mut fitted {
             *width = MIN_WIDTH + (*width - MIN_WIDTH) * room / flexible;
         }
+    } else {
+        fitted[fill] = fitted[fill].saturating_add(budget - total);
     }
-    fitted[last] = budget - fitted[..last].iter().sum::<u32>();
+    let used: u32 = fitted.iter().sum();
+    fitted[fill] = fitted[fill].saturating_add(budget.saturating_sub(used));
     fitted
 }
 
@@ -166,9 +173,10 @@ fn resize_handle(
     index: usize,
     header: Rect,
     x: f32,
-    width: u32,
+    left: u32,
+    right: u32,
     colors: Palette,
-) -> Option<u32> {
+) -> Option<(u32, u32)> {
     let rect = Rect::from_center_size(
         egui::pos2(x, header.center().y),
         egui::vec2(12.0, header.height()),
@@ -190,20 +198,26 @@ fn resize_handle(
     if response.drag_started_by(button)
         && let (Some(pointer), Some(delta)) = (pointer, response.total_drag_delta())
     {
-        ui.data_mut(|data| data.insert_temp(id, (width, pointer.x - delta.x)));
+        ui.data_mut(|data| data.insert_temp(id, (left, right, pointer.x - delta.x)));
     }
     let start = if response.drag_stopped_by(button) {
-        ui.data_mut(|data| data.remove_temp::<(u32, f32)>(id))
+        ui.data_mut(|data| data.remove_temp::<(u32, u32, f32)>(id))
     } else if active {
-        ui.data(|data| data.get_temp::<(u32, f32)>(id))
+        ui.data(|data| data.get_temp::<(u32, u32, f32)>(id))
     } else {
         None
     };
-    let (start_width, start_x) = start?;
-    let new_width = (start_width as f32 + (pointer?.x - start_x))
+    let (start_left, start_right, start_x) = start?;
+    let (new_left, new_right) = resized_pair(start_left, start_right, pointer?.x - start_x);
+    (new_left != left).then_some((new_left, new_right))
+}
+
+fn resized_pair(left: u32, right: u32, delta: f32) -> (u32, u32) {
+    let total = left + right;
+    let left = (left as f32 + delta)
         .round()
-        .clamp(MIN_WIDTH as f32, MAX_WIDTH as f32) as u32;
-    (new_width != width).then_some(new_width)
+        .clamp(MIN_WIDTH as f32, total.saturating_sub(MIN_WIDTH) as f32) as u32;
+    (left, total - left)
 }
 
 pub(super) fn cell(row: &mut TableRow<'_, '_>, text: &str, color: Color32) {

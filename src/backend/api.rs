@@ -74,6 +74,20 @@ impl Api {
         }
 
         let mut tasks = JoinSet::new();
+        if context.speedtest_on_start() {
+            context.update(|state| state.testing = Some(TestProgress::default()));
+            let api = self.clone();
+            let context = context.clone();
+            tasks.spawn(async move {
+                for _ in 0..300 {
+                    if proxies_ready(&context.state()) {
+                        break;
+                    }
+                    time::sleep(Duration::from_millis(100)).await;
+                }
+                api.run_speedtest(context, TestScope::All).await;
+            });
+        }
         {
             let api = self.clone();
             let context = context.clone();
@@ -204,6 +218,9 @@ impl Api {
                         }
                         Command::ClearLogs => context.clear_logs(),
                         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
+                        Command::SetSpeedTestOnStart(enabled) => {
+                            context.set_speedtest_on_start(enabled);
+                        }
                         control @ (Command::Start | Command::Stop | Command::Download) => {
                             tasks.abort_all();
                             return Some(control);
@@ -239,6 +256,9 @@ impl Api {
                         }
                         Command::ClearLogs => context.clear_logs(),
                         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
+                        Command::SetSpeedTestOnStart(enabled) => {
+                            context.set_speedtest_on_start(enabled);
+                        }
                         Command::Select(_) | Command::SwitchMode(_) | Command::SpeedTest(_) | Command::IpPureTest { .. } => {}
                     }
                 }
@@ -758,6 +778,27 @@ enum Online {
 struct TestTarget {
     url: String,
     provider: Option<String>,
+}
+
+fn proxies_ready(state: &BackendState) -> bool {
+    if state.proxies.value.is_none() {
+        return false;
+    }
+    if state.proxy_update_intervals.is_empty() {
+        return true;
+    }
+    state
+        .proxy_providers
+        .value
+        .as_ref()
+        .is_some_and(|providers| {
+            state.proxy_update_intervals.keys().all(|name| {
+                providers
+                    .resources
+                    .get(name)
+                    .is_some_and(|resource| resource.proxy_count > 0)
+            })
+        })
 }
 
 fn test_targets(catalog: &Catalog, providers: &ProxyProviders) -> BTreeMap<String, TestTarget> {

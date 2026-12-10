@@ -70,14 +70,10 @@ impl Section {
                 Entry::CloseBehavior,
                 Entry::AutoElevate,
                 Entry::GithubProxy,
+                Entry::ShowIpPurity,
                 Entry::IpPuritySite,
             ],
-            Self::Appearance => &[
-                Entry::Theme,
-                Entry::Accent,
-                Entry::Zoom,
-                Entry::ShowIpPurity,
-            ],
+            Self::Appearance => &[Entry::Theme, Entry::Accent, Entry::Zoom],
             Self::Window => &[Entry::RememberSize, Entry::SystemFrame],
             Self::Core => &[Entry::Core],
             Self::Files => &[Entry::Config, Entry::ConfigDirectory, Entry::WorkDirectory],
@@ -263,6 +259,20 @@ impl Options {
                 if *section == Section::Core {
                     let rect = core_card(ui, colors, data, backend, error);
                     highlight(ui, colors, reveal, Entry::Core, rect);
+                    ui.add_space(8.0);
+                    colors
+                        .card(0)
+                        .inner_margin(Margin::symmetric(12, 0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            widgets::toggle_row(
+                                ui,
+                                &mut preferences.values.speedtest_on_start,
+                                i18n::get("bclash.core.speedtest_on_start"),
+                                ROW_HEIGHT,
+                                colors,
+                            );
+                        });
                 } else {
                     let rows = section.rows();
                     let enabled =

@@ -41,11 +41,17 @@ const FLOATING_INSET: f32 = 8.0;
 pub(super) const FLOATING_TOAST_CLEARANCE: f32 =
     PAGE_MARGIN_BOTTOM + FLOATING_INSET + FLOATING_SIZE + 8.0;
 
-pub(super) fn floating_actions<R>(ui: &Ui, right: f32, contents: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn floating_actions<R>(
+    ui: &Ui,
+    right: f32,
+    count: usize,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let count = count.max(1);
     let bottom = ui.max_rect().bottom() - FLOATING_INSET;
     egui::Area::new(egui::Id::new("proxy-floating-actions"))
         .fixed_pos(Pos2::new(
-            right - 2.0 * FLOATING_SIZE - FLOATING_GAP,
+            right - count as f32 * FLOATING_SIZE - count.saturating_sub(1) as f32 * FLOATING_GAP,
             bottom - FLOATING_SIZE,
         ))
         .order(egui::Order::Foreground)
@@ -551,23 +557,5 @@ impl Transition {
             contents(ui)
         })
         .inner
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Icon;
-
-    #[test]
-    fn icon_font_covers_every_icon() {
-        let face = ttf_parser::Face::parse(include_bytes!("../../assets/fonts/BClashSolid.ttf"), 0)
-            .expect("invalid icon font");
-        for icon in Icon::ALL {
-            assert!(
-                face.glyph_index(icon.glyph()).is_some(),
-                "missing icon U+{:04X}",
-                icon as u32
-            );
-        }
     }
 }

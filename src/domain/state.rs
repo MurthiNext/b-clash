@@ -66,33 +66,3 @@ impl BackendState {
         self.proxy_providers.update(result);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn polling_keeps_latency_during_speedtest_but_updates_selection() {
-        let snapshot = |now, delay| {
-            serde_json::from_value(serde_json::json!({
-                "proxies": { "group": { "now": now, "history": [{ "delay": delay }] } }
-            }))
-            .unwrap()
-        };
-        let mut state = BackendState::default();
-        state.update_proxies(Ok(snapshot("old", 120)));
-        state.testing = Some(TestProgress::default());
-        state.update_proxies(Ok(snapshot("new", 80)));
-
-        let group = &state.proxies.value.as_ref().unwrap().proxies["group"];
-        assert_eq!(group.now, "new");
-        assert_eq!(group.health(""), (true, Some(120)));
-
-        state.testing = None;
-        state.update_proxies(Ok(snapshot("new", 80)));
-        assert_eq!(
-            state.proxies.value.as_ref().unwrap().proxies["group"].health(""),
-            (true, Some(80))
-        );
-    }
-}

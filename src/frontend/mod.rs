@@ -542,6 +542,11 @@ impl eframe::App for App<'_> {
                 self.preferences.values.github_proxy,
             ));
         }
+        if self.preferences.values.speedtest_on_start != previous.speedtest_on_start {
+            self.backend.send(Command::SetSpeedTestOnStart(
+                self.preferences.values.speedtest_on_start,
+            ));
+        }
         let values = &mut self.preferences.values;
         let logical_size = size * zoom;
         let normal_size = (!minimized

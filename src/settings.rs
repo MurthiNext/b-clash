@@ -92,6 +92,7 @@ pub struct Settings {
     pub github_proxy: GithubProxy,
     pub ip_purity_site: IpPuritySite,
     pub show_ip_purity: bool,
+    pub speedtest_on_start: bool,
     pub table_widths: BTreeMap<String, Vec<u32>>,
 }
 
@@ -193,7 +194,8 @@ impl Default for Settings {
             auto_elevate: false,
             github_proxy: GithubProxy::None,
             ip_purity_site: IpPuritySite::default(),
-            show_ip_purity: false,
+            show_ip_purity: true,
+            speedtest_on_start: true,
             table_widths: BTreeMap::new(),
         }
     }

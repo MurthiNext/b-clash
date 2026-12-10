@@ -19,6 +19,7 @@ pub enum Command {
     },
     ClearLogs,
     SetGithubProxy(GithubProxy),
+    SetSpeedTestOnStart(bool),
 }
 
 #[derive(Clone, Serialize, Deserialize)]

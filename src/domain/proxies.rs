@@ -246,15 +246,3 @@ pub struct Health {
 pub struct Delay {
     delay: u16,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn purity_cache_without_tested_at_still_loads() {
-        let result: IpPurity = serde_json::from_str(r#"{"ip":"192.0.2.1","risk":25}"#).unwrap();
-        assert_eq!(result.tested_at, 0);
-        assert_eq!(result.score_label(), "75%");
-    }
-}

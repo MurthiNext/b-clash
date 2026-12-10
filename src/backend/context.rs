@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex, RwLock, RwLockReadGuard,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
 };
 
@@ -21,15 +21,17 @@ pub(crate) struct Context {
     notices: Arc<Mutex<VecDeque<Notice>>>,
     repaint: Arc<Mutex<Option<Repaint>>>,
     github_proxy: Arc<AtomicU8>,
+    speedtest_on_start: Arc<AtomicBool>,
 }
 
 impl Context {
-    pub fn new(proxy: GithubProxy) -> Self {
+    pub fn new(proxy: GithubProxy, speedtest_on_start: bool) -> Self {
         Self {
             state: Arc::new(RwLock::new(BackendState::default())),
             notices: Arc::new(Mutex::new(VecDeque::new())),
             repaint: Arc::new(Mutex::new(None)),
             github_proxy: Arc::new(AtomicU8::new(proxy.code())),
+            speedtest_on_start: Arc::new(AtomicBool::new(speedtest_on_start)),
         }
     }
 
@@ -89,6 +91,14 @@ impl Context {
 
     pub fn set_github_proxy(&self, proxy: GithubProxy) {
         self.github_proxy.store(proxy.code(), Ordering::Relaxed);
+    }
+
+    pub fn speedtest_on_start(&self) -> bool {
+        self.speedtest_on_start.load(Ordering::Relaxed)
+    }
+
+    pub fn set_speedtest_on_start(&self, enabled: bool) {
+        self.speedtest_on_start.store(enabled, Ordering::Relaxed);
     }
 
     fn repaint(&self) {
