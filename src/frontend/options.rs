@@ -1,8 +1,8 @@
 use std::{io, path::Path};
 
 use eframe::egui::{
-    self, Align, Button, Color32, Label, Layout, Margin, ProgressBar, Rect, RichText, Sense,
-    Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    self, Align, Button, Label, Layout, Margin, ProgressBar, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2,
 };
 
 use crate::{
@@ -10,11 +10,11 @@ use crate::{
     desktop,
     domain::{BackendState, CoreStatus},
     i18n,
-    settings::{Accent, CloseBehavior, GithubProxy, IpPuritySite, Preferences, Settings, Theme},
+    settings::{CloseBehavior, GithubProxy, IpPuritySite, Preferences, Settings, Theme},
 };
 
 use super::{
-    BackendClient,
+    BackendClient, color_picker,
     theme::{self, Palette},
     widgets::{self, Icon, Transition},
 };
@@ -539,7 +539,7 @@ fn render_row(
             widgets::toggle_row(ui, &mut settings.show_ip_purity, label, ROW_HEIGHT, colors)
         }
         Entry::Accent => setting_row(ui, entry, |ui| {
-            accent_picker(ui, colors, label, &mut settings.accent);
+            color_picker::accent(ui, colors, label, &mut settings.accent);
         }),
         Entry::Zoom => setting_row(ui, entry, |ui| {
             widgets::select(
@@ -628,42 +628,6 @@ fn theme_picker(ui: &mut Ui, colors: Palette, settings: &mut Settings) {
             }
         },
     );
-}
-
-fn accent_picker(ui: &mut Ui, colors: Palette, label: &str, accent: &mut Accent) {
-    let [r, g, b] = accent.0;
-    let mut color = Color32::from_rgb(r, g, b);
-    let response = widgets::swatch(ui, label, color, colors);
-    egui::Popup::from_toggle_button_response(&response)
-        .gap(5.0)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            if egui::color_picker::color_picker_color32(
-                ui,
-                &mut color,
-                egui::color_picker::Alpha::Opaque,
-            ) {
-                accent.0 = [color.r(), color.g(), color.b()];
-            }
-            ui.horizontal(|ui| {
-                if ui.button(i18n::get("bclash.options.accent_copy")).clicked() {
-                    ui.ctx().copy_text(String::from(*accent));
-                }
-                if ui
-                    .add_enabled(
-                        *accent != Accent::default(),
-                        Button::new(i18n::get("bclash.options.accent_reset")),
-                    )
-                    .clicked()
-                {
-                    *accent = Accent::default();
-                }
-            });
-        });
-    response.on_hover_text(i18n::format(
-        "bclash.options.accent_hint",
-        &[&String::from(*accent)],
-    ));
 }
 
 fn core_card(

@@ -1,4 +1,5 @@
 mod backend;
+mod color_picker;
 mod ippuretest;
 mod options;
 mod pages;

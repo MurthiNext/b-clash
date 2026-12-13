@@ -33,6 +33,10 @@ pub enum Icon {
     Warning = 0xf071,
     Gauge = 0xf3fd,
     Leaf = 0xf06c,
+    ChevronDown = 0xf078,
+    Copy = 0xf0c5,
+    Paint = 0xf1fc,
+    Swatch = 0xf5c3,
 }
 
 const FLOATING_SIZE: f32 = 52.0;
@@ -162,7 +166,7 @@ fn floating_progress(
 }
 
 impl Icon {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 24] = [
         Self::Proxy,
         Self::Rules,
         Self::Logs,
@@ -183,6 +187,10 @@ impl Icon {
         Self::Warning,
         Self::Gauge,
         Self::Leaf,
+        Self::ChevronDown,
+        Self::Copy,
+        Self::Paint,
+        Self::Swatch,
     ];
 
     pub fn glyph(self) -> char {

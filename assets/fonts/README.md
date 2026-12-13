@@ -6,7 +6,7 @@
 
 | 文件 | 来源 | 说明 |
 |---|---|---|
-| `BClashSolid.ttf` | `source/fa-solid-900.ttf` | Font Awesome 5.15.4 Free Solid 子集，20 个 UI 图标，按 OFL 要求更名为 B Clash Solid |
+| `BClashSolid.ttf` | `source/fa-solid-900.ttf` | Font Awesome 5.15.4 Free Solid 子集，按 OFL 要求更名为 B Clash Solid |
 | `BarlowCondensed-Digits.ttf` | `source/BarlowCondensed-SemiBold.ttf` | Barlow Condensed SemiBold 子集，数字使用 `tnum` 等宽字形 |
 | `digits.txt` | - | 数字字体必须覆盖的字符清单，生成脚本与测试共用 |
 | `source/fa-solid-900.ttf` | [Font Awesome 5.15.4](https://raw.githubusercontent.com/FortAwesome/Font-Awesome/5.15.4/webfonts/fa-solid-900.ttf) | 完整上游字体，SHA-256 `f9d6933d04c59a42aca30bd88eec38bb9cbeb69b1547fd550ef73eba0bce7a1a` |
