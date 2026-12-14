@@ -178,6 +178,8 @@
     "bclash.connections.live_rate": "实时速率",
     "bclash.connections.last_minute": "最近 60 秒",
     "bclash.connections.waiting_samples": "等待速率样本…",
+    "bclash.connections.sample_now": "当前",
+    "bclash.connections.sample_ago": "%s 秒前",
 
     "bclash.traffic.loading": "正在读取流量历史…",
     "bclash.traffic.search": "搜索名称…",

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
+use chrono::{DateTime, Local, Utc};
 use eframe::egui::{
     self, Align, Button, Color32, Label, Layout, Pos2, RichText, Sense, Stroke, Ui, Vec2,
 };
@@ -604,7 +605,8 @@ fn chart(ui: &mut Ui, colors: Palette, history: Option<&VecDeque<Traffic>>) {
             }
         });
     });
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 75.0), Sense::hover());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 75.0), Sense::hover());
     let graph = egui::Rect::from_min_max(
         rect.min + Vec2::new(0.0, 9.0),
         rect.max - Vec2::new(0.0, 3.0),
@@ -630,7 +632,31 @@ fn chart(ui: &mut Ui, colors: Palette, history: Option<&VecDeque<Traffic>>) {
         .max()
         .unwrap_or(0)
         .max(1);
-    let first = TRAFFIC_SAMPLES - history.len();
+    let first = TRAFFIC_SAMPLES.saturating_sub(history.len());
+    let sample_x = |index: usize| {
+        egui::lerp(
+            graph.x_range(),
+            (first + index) as f32 / (TRAFFIC_SAMPLES - 1) as f32,
+        )
+    };
+    let sample_y = |rate: u64| egui::lerp(graph.y_range(), 1.0 - rate as f32 / scale as f32);
+    let hovered = (!egui::Popup::is_any_open(ui.ctx()))
+        .then(|| response.hover_pos())
+        .flatten()
+        .and_then(|pointer| {
+            let t = ((pointer.x - graph.left()) / graph.width().max(1.0)).clamp(0.0, 1.0);
+            let slot = (t * (TRAFFIC_SAMPLES - 1) as f32).round() as usize;
+            let index = slot.checked_sub(first)?;
+            let sample = history.get(index)?;
+            Some((index, sample))
+        });
+    if let Some((index, _)) = hovered {
+        painter.vline(
+            sample_x(index),
+            graph.y_range(),
+            Stroke::new(1.0_f32, colors.overlay.gamma_multiply(0.20)),
+        );
+    }
     for (measure, tint) in [
         (down as fn(&Traffic) -> u64, colors.accent_text),
         (up, colors.green),
@@ -638,14 +664,7 @@ fn chart(ui: &mut Ui, colors: Palette, history: Option<&VecDeque<Traffic>>) {
         let points: Vec<_> = history
             .iter()
             .enumerate()
-            .map(|(index, sample)| {
-                let x = egui::lerp(
-                    graph.x_range(),
-                    (first + index) as f32 / (TRAFFIC_SAMPLES - 1) as f32,
-                );
-                let y = egui::lerp(graph.y_range(), 1.0 - measure(sample) as f32 / scale as f32);
-                Pos2::new(x, y)
-            })
+            .map(|(index, sample)| Pos2::new(sample_x(index), sample_y(measure(sample))))
             .collect();
         if let Some(point) = points.last() {
             painter.circle_filled(*point, 2.0, tint);
@@ -654,6 +673,68 @@ fn chart(ui: &mut Ui, colors: Palette, history: Option<&VecDeque<Traffic>>) {
             painter.add(egui::Shape::line(points, Stroke::new(1.5_f32, tint)));
         }
     }
+    if let Some((index, sample)) = hovered {
+        let x = sample_x(index);
+        for (rate, tint) in [(sample.down, colors.accent_text), (sample.up, colors.green)] {
+            let point = Pos2::new(x, sample_y(rate));
+            painter.circle_filled(point, 3.5, tint);
+            painter.circle_stroke(point, 3.5, Stroke::new(1.5_f32, colors.surface));
+        }
+        let age = history.len().saturating_sub(1 + index);
+        chart_tooltip(ui, colors, sample, age);
+    }
+}
+
+fn chart_tooltip(ui: &Ui, colors: Palette, sample: &Traffic, age: usize) {
+    let time = sample
+        .time
+        .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
+        .map(|time| time.with_timezone(&Local).format("%H:%M:%S").to_string())
+        .unwrap_or_else(|| {
+            if age == 0 {
+                i18n::get("bclash.connections.sample_now").to_owned()
+            } else {
+                i18n::format("bclash.connections.sample_ago", &[&age])
+            }
+        });
+    egui::Tooltip::always_open(
+        ui.ctx().clone(),
+        ui.layer_id(),
+        ui.id().with("rate-chart-tooltip"),
+        egui::PopupAnchor::Pointer,
+    )
+    .gap(12.0)
+    .show(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+        ui.label(RichText::new(time).size(11.0).color(colors.muted));
+        egui::Grid::new("rate-chart-tooltip-grid")
+            .num_columns(2)
+            .spacing(Vec2::new(14.0, 3.0))
+            .show(ui, |ui| {
+                for (label, rate, tint) in [
+                    (
+                        i18n::get("bclash.column.download"),
+                        sample.down,
+                        colors.accent_text,
+                    ),
+                    (i18n::get("bclash.column.upload"), sample.up, colors.green),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (dot, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.0, tint);
+                        ui.label(RichText::new(label).size(12.0).color(colors.secondary));
+                    });
+                    ui.label(
+                        RichText::new(format!("{}/s", bytes(rate)))
+                            .size(12.0)
+                            .color(colors.text)
+                            .strong(),
+                    );
+                    ui.end_row();
+                }
+            });
+    });
 }
 
 fn down(sample: &Traffic) -> u64 {

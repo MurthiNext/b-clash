@@ -924,7 +924,10 @@ struct Stream<T> {
 const TRAFFIC: Stream<Traffic> = Stream {
     idle_timeout: Some(Duration::from_secs(7)),
     opened: |state| state.traffic.update(Ok(Default::default())),
-    received: |state, sample| {
+    received: |state, mut sample| {
+        if sample.time.is_none() {
+            sample.time = Some(chrono::Utc::now().timestamp());
+        }
         let history = state.traffic.value.get_or_insert_with(Default::default);
         if history.len() >= TRAFFIC_SAMPLES {
             history.pop_front();

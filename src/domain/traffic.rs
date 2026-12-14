@@ -11,6 +11,8 @@ pub struct Traffic {
     pub down: u64,
     pub up_total: Option<u64>,
     pub down_total: Option<u64>,
+    #[serde(default)]
+    pub time: Option<i64>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
