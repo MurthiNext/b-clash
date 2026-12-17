@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -17,31 +17,39 @@ use tokio_tungstenite::{
 };
 
 use super::{
-    Command, Context, Paths, Selection, TestScope, config::Controller, geo, ippuretest,
+    Command, Context, Paths, Selection, TestScope,
+    config::{Controller, HealthCheckConfig},
+    geo, ippuretest,
     traffic::TrafficRecorder,
 };
 use crate::{
     domain::{
         BackendState, Catalog, Connections, CoreStatus, Feed, GLOBAL_GROUP, GeoConfig, LOG_LIMIT,
         Log, LogLevel, NoticeKind, Proxy, ProxyProviders, ProxyProvidersResponse, RoutingMode,
-        TRAFFIC_SAMPLES, TestProgress, Traffic, Version,
+        TRAFFIC_SAMPLES, TestProgress, Traffic, Version, choose_healthcheck_url,
+        normalize_expected_status,
     },
     i18n,
 };
 
-const TEST_TIMEOUT: Duration = Duration::from_secs(5);
-const TEST_CONCURRENCY: usize = 12;
-const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+const DEFAULT_HEALTHCHECK_TIMEOUT_MS: u64 = 5_000;
+const MAX_HEALTHCHECK_TIMEOUT_MS: u64 = 32_767;
+const HEALTHCHECK_CONCURRENCY: usize = 12;
 
 #[derive(Clone)]
 pub struct Api {
     controller: Controller,
     http: reqwest::Client,
     config_source: Arc<[u8]>,
+    healthchecks: Arc<HealthCheckConfig>,
 }
 
 impl Api {
-    pub fn new(controller: Controller, config_source: Vec<u8>) -> Result<Self, String> {
+    pub fn new(
+        controller: Controller,
+        config_source: Vec<u8>,
+        healthchecks: HealthCheckConfig,
+    ) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -53,6 +61,7 @@ impl Api {
             controller,
             http,
             config_source: config_source.into(),
+            healthchecks: Arc::new(healthchecks),
         })
     }
 
@@ -74,8 +83,8 @@ impl Api {
         }
 
         let mut tasks = JoinSet::new();
-        if context.speedtest_on_start() {
-            context.update(|state| state.testing = Some(TestProgress::default()));
+        if context.healthcheck_on_start() {
+            context.update(|state| state.healthchecking = Some(TestProgress::default()));
             let api = self.clone();
             let context = context.clone();
             tasks.spawn(async move {
@@ -85,7 +94,7 @@ impl Api {
                     }
                     time::sleep(Duration::from_millis(100)).await;
                 }
-                api.run_speedtest(context, TestScope::All).await;
+                api.run_healthcheck(context, TestScope::All).await;
             });
         }
         {
@@ -187,15 +196,15 @@ impl Api {
                                 });
                             }
                         }
-                        Command::SpeedTest(scope) => {
-                            let busy = context.state().testing.is_some();
+                        Command::HealthCheck(scope) => {
+                            let busy = context.state().healthchecking.is_some();
                             if !busy {
                                 context.update(|state| {
-                                    state.testing = Some(TestProgress::default());
+                                    state.healthchecking = Some(TestProgress::default());
                                 });
                                 let api = self.clone();
                                 let context = context.clone();
-                                tasks.spawn(async move { api.run_speedtest(context, scope).await });
+                                tasks.spawn(async move { api.run_healthcheck(context, scope).await });
                             }
                         }
                         Command::IpPureTest { scope, site } => {
@@ -218,8 +227,8 @@ impl Api {
                         }
                         Command::ClearLogs => context.clear_logs(),
                         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
-                        Command::SetSpeedTestOnStart(enabled) => {
-                            context.set_speedtest_on_start(enabled);
+                        Command::SetHealthCheckOnStart(enabled) => {
+                            context.set_healthcheck_on_start(enabled);
                         }
                         control @ (Command::Start | Command::Stop | Command::Download) => {
                             tasks.abort_all();
@@ -256,10 +265,10 @@ impl Api {
                         }
                         Command::ClearLogs => context.clear_logs(),
                         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
-                        Command::SetSpeedTestOnStart(enabled) => {
-                            context.set_speedtest_on_start(enabled);
+                        Command::SetHealthCheckOnStart(enabled) => {
+                            context.set_healthcheck_on_start(enabled);
                         }
-                        Command::Select(_) | Command::SwitchMode(_) | Command::SpeedTest(_) | Command::IpPureTest { .. } => {}
+                        Command::Select(_) | Command::SwitchMode(_) | Command::HealthCheck(_) | Command::IpPureTest { .. } => {}
                     }
                 }
                 _ = &mut retry => {
@@ -314,12 +323,12 @@ impl Api {
         });
     }
 
-    async fn run_speedtest(&self, context: Context, scope: TestScope) {
+    async fn run_healthcheck(&self, context: Context, scope: TestScope) {
         match scope {
             TestScope::Selected { group, member } => {
-                self.test_selected(&context, &group, member).await;
+                self.healthcheck_selected(&context, &group, member).await;
             }
-            TestScope::All => self.test_all(&context).await,
+            TestScope::All => self.healthcheck_all(&context).await,
         }
     }
 
@@ -350,13 +359,17 @@ impl Api {
                 }
                 vec![(member, provider)]
             }
-            TestScope::All => test_targets(&catalog, &providers)
-                .into_iter()
-                .filter(|(name, target)| {
-                    target.provider.is_some() || catalog.proxies.contains_key(name)
-                })
-                .map(|(name, target)| (name, target.provider))
-                .collect(),
+            TestScope::All => {
+                let mut seen = HashSet::new();
+                healthcheck_targets(&catalog, &providers, &self.healthchecks)
+                    .into_iter()
+                    .filter(|(name, target)| {
+                        target.provider.is_some() || catalog.proxies.contains_key(name)
+                    })
+                    .filter(|(name, _)| seen.insert(name.clone()))
+                    .map(|(name, target)| (name, target.provider))
+                    .collect()
+            }
         };
         ippuretest::run(
             paths,
@@ -476,24 +489,29 @@ impl Api {
         self.send(request).await.map(|_| ())
     }
 
-    async fn test_selected(&self, context: &Context, group: &str, member: String) {
+    async fn healthcheck_selected(&self, context: &Context, group: &str, member: String) {
         if member.is_empty() {
-            context.update(|state| state.testing = None);
-            context.notify(NoticeKind::Info, i18n::get("bclash.speedtest.no_selection"));
+            context.update(|state| state.healthchecking = None);
+            context.notify(
+                NoticeKind::Info,
+                i18n::get("bclash.healthcheck.no_selection"),
+            );
             return;
         }
 
-        let (target, group_url) = {
+        let (target, group_health) = {
             let state = context.state();
             let catalog = state.proxies.value.as_ref();
-            let group_url = catalog
-                .and_then(|catalog| catalog.proxies.get(group))
-                .map_or("", |group| group.test_url.trim());
-            let local = catalog.and_then(|catalog| catalog.proxies.get(&member));
             let providers = state.proxy_providers.value.as_ref();
+            let group_health = catalog.map_or_else(GroupHealth::default, |catalog| {
+                selected_group_health(catalog, group, &member, &self.healthchecks)
+            });
+            let local = catalog.and_then(|catalog| catalog.proxies.get(&member));
             let known = local.is_some() || providers.is_some_and(|p| p.provider(&member).is_some());
-            let target = known.then(|| test_target(&member, local, providers, group_url));
-            (target, group_url.to_owned())
+            let target = known.then(|| {
+                healthcheck_target(&member, local, providers, &group_health, &self.healthchecks)
+            });
+            (target, group_health)
         };
         let target = match target {
             Some(target) => target,
@@ -504,15 +522,21 @@ impl Api {
                 {
                     Ok(providers) => providers.into(),
                     Err(error) => {
-                        context.update(|state| state.testing = None);
+                        context.update(|state| state.healthchecking = None);
                         context.notify(
                             NoticeKind::Error,
-                            i18n::format("bclash.speedtest.failed", &[&error]),
+                            i18n::format("bclash.healthcheck.failed", &[&error]),
                         );
                         return;
                     }
                 };
-                test_target(&member, None, Some(&providers), &group_url)
+                healthcheck_target(
+                    &member,
+                    None,
+                    Some(&providers),
+                    &group_health,
+                    &self.healthchecks,
+                )
             }
         };
         let delay = self.delay(&member, &target).await.unwrap_or(0);
@@ -527,22 +551,19 @@ impl Api {
                 i18n::get("bclash.proxies.latency_unavailable").to_owned(),
             )
         };
-        let text = i18n::format("bclash.speedtest.selected_result", &[&result, &member]);
-        context.update(|state| {
-            state.tested.insert(member, delay);
-            state.testing = None;
-        });
+        let text = i18n::format("bclash.healthcheck.selected_result", &[&result, &member]);
+        self.finish_healthcheck(context).await;
         context.notify(kind, text);
     }
 
-    async fn test_all(&self, context: &Context) {
+    async fn healthcheck_all(&self, context: &Context) {
         let catalog = match self.get::<Catalog>("proxies").await {
             Ok(catalog) => catalog,
             Err(error) => {
-                context.update(|state| state.testing = None);
+                context.update(|state| state.healthchecking = None);
                 context.notify(
                     NoticeKind::Error,
-                    i18n::format("bclash.speedtest.failed", &[&error]),
+                    i18n::format("bclash.healthcheck.failed", &[&error]),
                 );
                 return;
             }
@@ -553,65 +574,66 @@ impl Api {
         {
             Ok(providers) => providers.into(),
             Err(error) => {
-                context.update(|state| state.testing = None);
+                context.update(|state| state.healthchecking = None);
                 context.notify(
                     NoticeKind::Error,
-                    i18n::format("bclash.speedtest.failed", &[&error]),
+                    i18n::format("bclash.healthcheck.failed", &[&error]),
                 );
                 return;
             }
         };
-        let targets = test_targets(&catalog, &providers);
+        let targets = healthcheck_targets(&catalog, &providers, &self.healthchecks);
         if targets.is_empty() {
-            context.update(|state| state.testing = None);
-            context.notify(NoticeKind::Info, i18n::get("bclash.speedtest.no_targets"));
+            context.update(|state| state.healthchecking = None);
+            context.notify(NoticeKind::Info, i18n::get("bclash.healthcheck.no_targets"));
             return;
         }
         let total = targets.len();
         context.update(|state| {
-            state.testing = Some(TestProgress {
+            state.healthchecking = Some(TestProgress {
                 total,
                 ..TestProgress::default()
             });
         });
 
         let mut available = 0;
-        let mut updates = Vec::with_capacity(total);
-        let mut results = stream::iter(targets.into_iter().map(|(name, target)| async move {
-            let delay = self.delay(&name, &target).await.unwrap_or(0);
-            (name, delay)
-        }))
-        .buffer_unordered(TEST_CONCURRENCY);
-        while let Some((name, delay)) = results.next().await {
+        let mut results =
+            stream::iter(targets.into_iter().map(|(name, target)| async move {
+                self.delay(&name, &target).await.unwrap_or(0)
+            }))
+            .buffer_unordered(HEALTHCHECK_CONCURRENCY);
+        while let Some(delay) = results.next().await {
             let ok = delay > 0;
             available += usize::from(ok);
-            updates.push((name, delay));
             context.update(|state| {
-                if let Some(testing) = &mut state.testing {
-                    testing.done += 1;
-                    testing.available += usize::from(ok);
+                if let Some(progress) = &mut state.healthchecking {
+                    progress.done += 1;
+                    progress.available += usize::from(ok);
                 }
             });
         }
 
+        self.finish_healthcheck(context).await;
+        context.notify(
+            NoticeKind::Info,
+            i18n::format("bclash.healthcheck.completed", &[&available, &total]),
+        );
+    }
+
+    async fn finish_healthcheck(&self, context: &Context) {
         let proxies = self.get::<Catalog>("proxies").await;
         let providers = self
             .get::<ProxyProvidersResponse>("providers/proxies")
             .await
             .map(Into::into);
         context.update(|state| {
-            state.testing = None;
-            state.tested.extend(updates);
+            state.healthchecking = None;
             state.update_proxies(proxies);
             state.update_proxy_providers(providers);
         });
-        context.notify(
-            NoticeKind::Info,
-            i18n::format("bclash.speedtest.completed", &[&available, &total]),
-        );
     }
 
-    async fn delay(&self, name: &str, target: &TestTarget) -> Result<u16, String> {
+    async fn delay(&self, name: &str, target: &HealthCheckTarget) -> Result<u16, String> {
         #[derive(Deserialize)]
         struct Delay {
             delay: u16,
@@ -620,7 +642,7 @@ impl Api {
         if matches!(name, "" | "." | "..")
             || matches!(target.provider.as_deref(), Some("" | "." | ".."))
         {
-            return Err(i18n::get("bclash.speedtest.invalid_name").to_owned());
+            return Err(i18n::get("bclash.healthcheck.invalid_name").to_owned());
         }
         let mut endpoint = self.controller.endpoint.clone();
         {
@@ -633,14 +655,18 @@ impl Api {
                 segments.extend(["proxies", name, "delay"]);
             }
         }
-        endpoint
-            .query_pairs_mut()
-            .append_pair("timeout", &TEST_TIMEOUT.as_millis().to_string())
-            .append_pair("url", &target.url);
+        {
+            let mut query = endpoint.query_pairs_mut();
+            query.append_pair("timeout", &target.timeout_ms.to_string());
+            query.append_pair("url", &target.url);
+            if let Some(expected) = &target.expected {
+                query.append_pair("expected", expected);
+            }
+        }
         let response = self
             .send(
                 self.request(Method::GET, endpoint)
-                    .timeout(TEST_TIMEOUT + Duration::from_secs(2)),
+                    .timeout(Duration::from_millis(target.timeout_ms) + Duration::from_secs(2)),
             )
             .await?;
         response
@@ -649,7 +675,7 @@ impl Api {
             .map(|body| body.delay)
             .map_err(|err| {
                 if err.is_decode() {
-                    i18n::get("bclash.speedtest.decode").to_owned()
+                    i18n::get("bclash.healthcheck.decode").to_owned()
                 } else {
                     http_error(err)
                 }
@@ -775,9 +801,18 @@ enum Online {
     Closed,
 }
 
-struct TestTarget {
+struct HealthCheckTarget {
     url: String,
     provider: Option<String>,
+    expected: Option<String>,
+    timeout_ms: u64,
+}
+
+#[derive(Clone, Default)]
+struct GroupHealth {
+    url: String,
+    timeout: Option<u64>,
+    expected: Option<String>,
 }
 
 fn proxies_ready(state: &BackendState) -> bool {
@@ -801,9 +836,14 @@ fn proxies_ready(state: &BackendState) -> bool {
         })
 }
 
-fn test_targets(catalog: &Catalog, providers: &ProxyProviders) -> BTreeMap<String, TestTarget> {
-    let mut targets = BTreeMap::new();
+fn healthcheck_targets(
+    catalog: &Catalog,
+    providers: &ProxyProviders,
+    config: &HealthCheckConfig,
+) -> Vec<(String, HealthCheckTarget)> {
+    let mut targets = Vec::new();
     let mut visited = HashSet::new();
+    let mut seen = HashSet::new();
     let mut groups: Vec<_> = catalog
         .proxies
         .iter()
@@ -812,12 +852,15 @@ fn test_targets(catalog: &Catalog, providers: &ProxyProviders) -> BTreeMap<Strin
     groups.sort_by_key(|(name, _)| name.as_str() == GLOBAL_GROUP);
     for (name, group) in groups {
         if visited.insert(name.clone()) {
+            let health = group_health(name, group, config);
             collect_group(
                 group,
-                group.test_url.trim(),
+                &health,
                 catalog,
                 providers,
+                config,
                 &mut visited,
+                &mut seen,
                 &mut targets,
             );
         }
@@ -827,58 +870,146 @@ fn test_targets(catalog: &Catalog, providers: &ProxyProviders) -> BTreeMap<Strin
 
 fn collect_group(
     group: &Proxy,
-    inherited_url: &str,
+    health: &GroupHealth,
     catalog: &Catalog,
     providers: &ProxyProviders,
+    config: &HealthCheckConfig,
     visited: &mut HashSet<String>,
-    targets: &mut BTreeMap<String, TestTarget>,
+    seen: &mut HashSet<(String, String, Option<String>, Option<String>, u64)>,
+    targets: &mut Vec<(String, HealthCheckTarget)>,
 ) {
-    let group_url = if group.test_url.trim().is_empty() {
-        inherited_url
-    } else {
-        group.test_url.trim()
-    };
     for name in group.all.as_deref().unwrap_or_default() {
         let local = catalog.proxies.get(name);
         let proxy = local.or_else(|| providers.get(name));
         if let Some(nested) = proxy.filter(|proxy| proxy.all.is_some()) {
             if visited.insert(name.clone()) {
-                collect_group(nested, group_url, catalog, providers, visited, targets);
+                let nested_health = group_health(name, nested, config);
+                collect_group(
+                    nested,
+                    &nested_health,
+                    catalog,
+                    providers,
+                    config,
+                    visited,
+                    seen,
+                    targets,
+                );
             }
             continue;
         }
         if proxy.is_some_and(|proxy| is_builtin(proxy) || is_group_kind(proxy)) {
             continue;
         }
-        targets
-            .entry(name.clone())
-            .or_insert_with(|| test_target(name, local, Some(providers), group_url));
+        let target = healthcheck_target(name, local, Some(providers), health, config);
+        let key = (
+            name.clone(),
+            target.url.clone(),
+            target.provider.clone(),
+            target.expected.clone(),
+            target.timeout_ms,
+        );
+        if seen.insert(key) {
+            targets.push((name.clone(), target));
+        }
     }
 }
 
-fn test_target(
+fn group_health(name: &str, group: &Proxy, config: &HealthCheckConfig) -> GroupHealth {
+    let own = config.group(name);
+    GroupHealth {
+        url: group.test_url.trim().to_owned(),
+        timeout: own.and_then(|option| option.timeout),
+        expected: normalize_expected_status(&group.expected_status)
+            .map(str::to_owned)
+            .or_else(|| own.and_then(|option| option.expected_status.clone())),
+    }
+}
+
+fn selected_group_health(
+    catalog: &Catalog,
+    group: &str,
+    member: &str,
+    config: &HealthCheckConfig,
+) -> GroupHealth {
+    let Some(current) = catalog.proxies.get(group) else {
+        return GroupHealth::default();
+    };
+    let mut health = group_health(group, current, config);
+    let mut current = current;
+    let mut visited = HashSet::new();
+    visited.insert(group);
+    while current.all.is_some() {
+        let next_name = current.now.as_str();
+        if next_name.is_empty() || next_name == member {
+            break;
+        }
+        let Some(next) = catalog.proxies.get(next_name) else {
+            break;
+        };
+        if next.all.is_none() || !visited.insert(next_name) {
+            break;
+        }
+        health = group_health(next_name, next, config);
+        current = next;
+    }
+    health
+}
+
+fn healthcheck_target(
     name: &str,
     local: Option<&Proxy>,
     providers: Option<&ProxyProviders>,
-    group_url: &str,
-) -> TestTarget {
+    group: &GroupHealth,
+    config: &HealthCheckConfig,
+) -> HealthCheckTarget {
     let providers = providers.filter(|_| local.is_none());
+    let provider = providers.and_then(|providers| providers.provider(name));
     let proxy = local.or_else(|| providers?.get(name));
-    let url = proxy
-        .map(|proxy| proxy.test_url.trim())
-        .filter(|url| !url.is_empty())
-        .or_else(|| {
-            providers?
-                .test_url(name)
-                .map(str::trim)
-                .filter(|url| !url.is_empty())
-        })
-        .or_else(|| (!group_url.is_empty()).then_some(group_url))
-        .unwrap_or(DEFAULT_TEST_URL);
-    TestTarget {
-        url: url.to_owned(),
-        provider: providers.and_then(|providers| providers.provider(name).map(str::to_owned)),
+    let proxy_url = proxy.map_or("", |proxy| proxy.test_url.trim());
+    let provider_url = providers
+        .and_then(|providers| providers.test_url(name))
+        .map(str::trim)
+        .filter(|url| !url.is_empty());
+    let url = choose_healthcheck_url(proxy_url, provider_url, &group.url).to_owned();
+    let provider_option = provider.and_then(|provider| config.provider(provider));
+    let (expected, timeout) = if proxy_url.is_empty() && provider_url.is_some() {
+        (
+            resolve_expected(
+                providers.and_then(|providers| providers.expected_status(name)),
+                provider_option.and_then(|option| option.expected_status.as_deref()),
+            )
+            .or_else(|| group.expected.clone()),
+            provider_option
+                .and_then(|option| option.timeout)
+                .or(group.timeout),
+        )
+    } else {
+        (
+            resolve_expected(
+                local.map(|proxy| proxy.expected_status.as_str()),
+                config
+                    .group(name)
+                    .and_then(|option| option.expected_status.as_deref()),
+            )
+            .or_else(|| group.expected.clone()),
+            group.timeout,
+        )
+    };
+    let timeout_ms = timeout
+        .map(|timeout| timeout.clamp(1, MAX_HEALTHCHECK_TIMEOUT_MS))
+        .unwrap_or(DEFAULT_HEALTHCHECK_TIMEOUT_MS);
+    HealthCheckTarget {
+        url,
+        provider: provider.map(str::to_owned),
+        expected,
+        timeout_ms,
     }
+}
+
+fn resolve_expected(api: Option<&str>, config: Option<&str>) -> Option<String> {
+    api.and_then(normalize_expected_status)
+        .or_else(|| config.and_then(normalize_expected_status))
+        .map(str::to_owned)
 }
 
 fn is_builtin(proxy: &Proxy) -> bool {

@@ -108,14 +108,13 @@ impl Serialize for StateView<'_> {
             log_level,
             switching,
             switch_error,
-            testing,
+            healthchecking,
         );
         match self.1 {
             Page::Proxies => fields!(
                 proxy_groups,
                 proxies,
                 proxy_providers,
-                tested,
                 ip_purity,
                 ip_purity_testing
             ),

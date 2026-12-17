@@ -1,8 +1,72 @@
 use std::{collections::BTreeMap, net::IpAddr};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::i18n;
+
+pub const DEFAULT_HEALTHCHECK_URL: &str = "https://www.gstatic.com/generate_204";
+
+pub fn normalize_expected_status(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty() && value != "*").then_some(value)
+}
+
+pub fn choose_healthcheck_url<'a>(
+    proxy: &'a str,
+    provider: Option<&'a str>,
+    group: &'a str,
+) -> &'a str {
+    [Some(proxy), provider, Some(group)]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|url| !url.is_empty())
+        .unwrap_or(DEFAULT_HEALTHCHECK_URL)
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LooseValue {
+    Unsigned(u64),
+    Signed(i64),
+    Text(String),
+}
+
+impl LooseValue {
+    fn into_u64(self) -> Option<u64> {
+        match self {
+            Self::Unsigned(value) => Some(value),
+            Self::Signed(value) => u64::try_from(value).ok(),
+            Self::Text(text) => text.trim().parse().ok(),
+        }
+    }
+
+    fn into_text(self) -> Option<String> {
+        match self {
+            Self::Unsigned(value) => Some(value.to_string()),
+            Self::Signed(value) => Some(value.to_string()),
+            Self::Text(text) => Some(text.trim().to_owned()),
+        }
+    }
+}
+
+fn optional_millis<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<LooseValue>::deserialize(deserializer)?
+        .and_then(LooseValue::into_u64)
+        .filter(|millis| *millis > 0))
+}
+
+fn optional_expected_status<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<LooseValue>::deserialize(deserializer)?
+        .and_then(LooseValue::into_text)
+        .and_then(|status| normalize_expected_status(&status).map(str::to_owned)))
+}
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub struct IpPurity {
@@ -39,9 +103,22 @@ impl Catalog {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub struct ConfiguredGroup {
     pub name: String,
     pub icon: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_millis"
+    )]
+    pub timeout: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_expected_status"
+    )]
+    pub expected_status: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -54,6 +131,7 @@ pub struct ProxyProviders {
 pub(crate) struct ProviderEntry {
     provider: String,
     test_url: Option<String>,
+    expected_status: Option<String>,
     proxy: Option<Proxy>,
 }
 
@@ -68,6 +146,10 @@ impl ProxyProviders {
 
     pub fn test_url(&self, name: &str) -> Option<&str> {
         self.by_name.get(name)?.test_url.as_deref()
+    }
+
+    pub fn expected_status(&self, name: &str) -> Option<&str> {
+        self.by_name.get(name)?.expected_status.as_deref()
     }
 
     pub(super) fn keep_health_from(&mut self, previous: &mut Self) {
@@ -93,6 +175,7 @@ struct ProxyProvider {
     #[serde(flatten)]
     source: ProviderResource,
     test_url: Option<String>,
+    expected_status: Option<String>,
     proxies: Option<Vec<Proxy>>,
     subscription_info: Option<SubscriptionInfo>,
 }
@@ -107,6 +190,11 @@ impl From<ProxyProvidersResponse> for ProxyProviders {
             }
             let proxies = config.proxies.unwrap_or_default();
             let test_url = config.test_url.filter(|url| !url.trim().is_empty());
+            let expected_status = config
+                .expected_status
+                .as_deref()
+                .and_then(normalize_expected_status)
+                .map(str::to_owned);
             let proxy_count = proxies.len();
             for mut proxy in proxies {
                 if !proxy.name.is_empty() {
@@ -117,6 +205,7 @@ impl From<ProxyProvidersResponse> for ProxyProviders {
                         .or_insert_with(|| ProviderEntry {
                             provider: provider.clone(),
                             test_url: test_url.clone(),
+                            expected_status: expected_status.clone(),
                             proxy: Some(proxy),
                         });
                 }
@@ -182,6 +271,7 @@ pub struct Proxy {
     pub alive: bool,
     pub history: Vec<Delay>,
     pub test_url: String,
+    pub expected_status: String,
     pub extra: BTreeMap<String, Health>,
 }
 
@@ -199,6 +289,7 @@ impl Default for Proxy {
             alive: true,
             history: Vec::new(),
             test_url: String::new(),
+            expected_status: String::new(),
             extra: BTreeMap::new(),
         }
     }

@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let backend = Arc::new(backend::Backend::start(
         paths,
         saved.github_proxy,
-        saved.speedtest_on_start,
+        saved.healthcheck_on_start,
     )?);
     let client = frontend::LocalBackend::new(backend);
     #[cfg(windows)]

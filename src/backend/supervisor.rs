@@ -161,13 +161,13 @@ fn apply_command(context: &Context, command: Command) {
     match command {
         Command::ClearLogs => context.clear_logs(),
         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
-        Command::SetSpeedTestOnStart(enabled) => context.set_speedtest_on_start(enabled),
+        Command::SetHealthCheckOnStart(enabled) => context.set_healthcheck_on_start(enabled),
         Command::Start
         | Command::Stop
         | Command::Download
         | Command::Select(_)
         | Command::SwitchMode(_)
-        | Command::SpeedTest(_)
+        | Command::HealthCheck(_)
         | Command::IpPureTest { .. } => {}
     }
 }
@@ -309,8 +309,9 @@ async fn start(
     let (mut config, config_source) = Config::read_with_source(&paths.config)?;
     #[cfg(windows)]
     let store_fake_ip = config.stores_fake_ip();
+    let healthchecks = config.healthcheck_config();
     let proxy_groups = config.proxy_groups.take().unwrap_or_default();
-    let proxy_update_intervals = std::mem::take(&mut config.proxy_providers);
+    let proxy_update_intervals = config.proxy_update_intervals();
     let rule_update_intervals = std::mem::take(&mut config.rule_providers);
     let binary = paths.binary();
     verify_kernel(&binary)?;
@@ -335,7 +336,7 @@ async fn start(
     let mut controller = config.controller()?;
     controller.check_listeners()?;
     let local = controller.local.take();
-    let api = Api::new(controller, config_source)?;
+    let api = Api::new(controller, config_source, healthchecks)?;
     context.update(|state| {
         state.core = CoreStatus::Starting;
         state.proxy_groups = proxy_groups;

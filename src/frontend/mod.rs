@@ -1,12 +1,12 @@
 mod backend;
 mod color_picker;
+mod healthcheck;
 mod ippuretest;
 mod options;
 mod pages;
 mod proxies;
 mod proxies_icons;
 mod resources;
-mod speedtest;
 mod table;
 mod theme;
 mod toasts;
@@ -543,9 +543,9 @@ impl eframe::App for App<'_> {
                 self.preferences.values.github_proxy,
             ));
         }
-        if self.preferences.values.speedtest_on_start != previous.speedtest_on_start {
-            self.backend.send(Command::SetSpeedTestOnStart(
-                self.preferences.values.speedtest_on_start,
+        if self.preferences.values.healthcheck_on_start != previous.healthcheck_on_start {
+            self.backend.send(Command::SetHealthCheckOnStart(
+                self.preferences.values.healthcheck_on_start,
             ));
         }
         let values = &mut self.preferences.values;

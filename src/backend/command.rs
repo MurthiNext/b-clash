@@ -12,14 +12,14 @@ pub enum Command {
     Download,
     Select(Selection),
     SwitchMode(RoutingMode),
-    SpeedTest(TestScope),
+    HealthCheck(TestScope),
     IpPureTest {
         scope: TestScope,
         site: IpPuritySite,
     },
     ClearLogs,
     SetGithubProxy(GithubProxy),
-    SetSpeedTestOnStart(bool),
+    SetHealthCheckOnStart(bool),
 }
 
 #[derive(Clone, Serialize, Deserialize)]

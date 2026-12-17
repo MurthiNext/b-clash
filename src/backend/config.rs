@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_yaml_ng::Value;
 
 use crate::{
-    domain::{ConfiguredGroup, LogLevel},
+    domain::{ConfiguredGroup, LogLevel, normalize_expected_status},
     i18n,
 };
 
@@ -46,6 +46,34 @@ impl LocalController {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct HealthCheckOption {
+    pub timeout: Option<u64>,
+    pub expected_status: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct HealthCheckConfig {
+    groups: BTreeMap<String, HealthCheckOption>,
+    providers: BTreeMap<String, HealthCheckOption>,
+}
+
+impl HealthCheckConfig {
+    pub fn group(&self, name: &str) -> Option<&HealthCheckOption> {
+        self.groups.get(name)
+    }
+
+    pub fn provider(&self, name: &str) -> Option<&HealthCheckOption> {
+        self.providers.get(name)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ProviderConfig {
+    pub interval: i64,
+    pub healthcheck: HealthCheckOption,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Config {
@@ -57,8 +85,8 @@ pub struct Config {
     pub geodata_mode: bool,
     pub geox_url: GeoUrls,
     pub proxy_groups: Option<Vec<ConfiguredGroup>>,
-    #[serde(deserialize_with = "provider_intervals")]
-    pub proxy_providers: BTreeMap<String, i64>,
+    #[serde(deserialize_with = "provider_configs")]
+    pub proxy_providers: BTreeMap<String, ProviderConfig>,
     #[serde(deserialize_with = "provider_intervals")]
     pub rule_providers: BTreeMap<String, i64>,
     #[cfg(windows)]
@@ -128,6 +156,26 @@ where
         .unwrap_or(false))
 }
 
+fn loose_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+fn loose_u64(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+fn loose_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.trim().to_owned()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
 fn provider_intervals<'de, D>(deserializer: D) -> Result<BTreeMap<String, i64>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -139,17 +187,86 @@ where
         .flatten()
         .filter_map(|(name, provider)| {
             let name = name.as_str()?;
-            let interval = provider.get("interval").and_then(|value| {
-                value
-                    .as_i64()
-                    .or_else(|| value.as_str()?.trim().parse().ok())
-            });
+            let interval = provider.get("interval").and_then(loose_i64);
             Some((name.to_owned(), interval.unwrap_or_default()))
         })
         .collect())
 }
 
+fn provider_configs<'de, D>(deserializer: D) -> Result<BTreeMap<String, ProviderConfig>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_mapping()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, provider)| {
+            let name = name.as_str()?;
+            let interval = provider
+                .get("interval")
+                .and_then(loose_i64)
+                .unwrap_or_default();
+            let healthcheck = provider
+                .get("health-check")
+                .map(|health| HealthCheckOption {
+                    timeout: health
+                        .get("timeout")
+                        .and_then(loose_u64)
+                        .filter(|millis| *millis > 0),
+                    expected_status: health
+                        .get("expected-status")
+                        .and_then(loose_text)
+                        .and_then(|status| normalize_expected_status(&status).map(str::to_owned)),
+                })
+                .unwrap_or_default();
+            Some((
+                name.to_owned(),
+                ProviderConfig {
+                    interval,
+                    healthcheck,
+                },
+            ))
+        })
+        .collect())
+}
+
 impl Config {
+    pub fn healthcheck_config(&self) -> HealthCheckConfig {
+        let groups = self
+            .proxy_groups
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|group| {
+                let option = HealthCheckOption {
+                    timeout: group.timeout.filter(|millis| *millis > 0),
+                    expected_status: group.expected_status.clone(),
+                };
+                (option.timeout.is_some() || option.expected_status.is_some())
+                    .then(|| (group.name.clone(), option))
+            })
+            .collect();
+        let providers = self
+            .proxy_providers
+            .iter()
+            .filter_map(|(name, provider)| {
+                let option = &provider.healthcheck;
+                (option.timeout.is_some() || option.expected_status.is_some())
+                    .then(|| (name.clone(), option.clone()))
+            })
+            .collect();
+        HealthCheckConfig { groups, providers }
+    }
+
+    pub fn proxy_update_intervals(&self) -> BTreeMap<String, i64> {
+        self.proxy_providers
+            .iter()
+            .map(|(name, config)| (name.clone(), config.interval))
+            .collect()
+    }
+
     pub fn read(path: &Path) -> Result<Self, String> {
         Self::read_with_source(path).map(|(config, _)| config)
     }

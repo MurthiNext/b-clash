@@ -4,7 +4,7 @@ use crate::{
     backend::{Command, Selection, TestScope},
     domain::{
         BackendState, Catalog, ConfiguredGroup, GLOBAL_GROUP, IpPurity, Proxy, ProxyProviders,
-        RoutingMode,
+        RoutingMode, choose_healthcheck_url,
     },
     i18n,
     settings::{IpPuritySite, Settings},
@@ -16,10 +16,9 @@ use eframe::egui::{
 };
 
 use super::{
-    BackendClient, ippuretest,
+    BackendClient, healthcheck, ippuretest,
     pages::{empty, feed_error, notice, waiting},
     proxies_icons::ProxiesIcons,
-    speedtest,
     theme::{self, Palette},
     widgets::{self, Icon},
 };
@@ -111,7 +110,6 @@ impl Proxies {
                 .value
                 .as_ref()
                 .filter(|_| data.proxy_providers.error.is_none()),
-            tested: &data.tested,
             purity_site: settings.ip_purity_site,
             purity: settings
                 .show_ip_purity
@@ -164,14 +162,14 @@ impl Proxies {
         };
 
         let show_purity = settings.show_ip_purity;
-        let (purity_clicked, speed_clicked) =
+        let (purity_clicked, health_clicked) =
             widgets::floating_actions(ui, content_right, 1 + usize::from(show_purity), |ui| {
                 let purity =
                     show_purity && ippuretest::show(ui, colors, data.ip_purity_testing.as_ref());
-                let speed = speedtest::show(ui, colors, data.testing.as_ref());
-                (purity, speed)
+                let health = healthcheck::show(ui, colors, data.healthchecking.as_ref());
+                (purity, health)
             });
-        if purity_clicked || speed_clicked {
+        if purity_clicked || health_clicked {
             let scope = self.test_scope(ui, &view);
             backend.send(if purity_clicked {
                 Command::IpPureTest {
@@ -179,7 +177,7 @@ impl Proxies {
                     site: settings.ip_purity_site,
                 }
             } else {
-                Command::SpeedTest(scope)
+                Command::HealthCheck(scope)
             });
         }
         if let Some(selection) = selection {
@@ -623,7 +621,6 @@ struct ProxyView<'a> {
     catalog: &'a Catalog,
     configured: HashMap<&'a str, (usize, &'a ConfiguredGroup)>,
     providers: Option<&'a ProxyProviders>,
-    tested: &'a HashMap<String, u16>,
     purity_site: IpPuritySite,
     purity: Option<&'a BTreeMap<String, IpPurity>>,
 }
@@ -678,43 +675,39 @@ impl<'a> ProxyView<'a> {
         results.get(target)
     }
 
-    fn latency(&self, name: &str, proxy: Option<&'a Proxy>, test_url: &'a str) -> Latency {
-        let Some(proxy) = proxy else {
-            return self.tested_latency(name).unwrap_or(Latency::Unknown);
+    fn latency(&self, name: &str, proxy: Option<&'a Proxy>, group_url: &'a str) -> Latency {
+        let Some(target) = proxy else {
+            return Latency::Unknown;
         };
-        let mut leaf = name;
-        for (hop, _) in self.hops(proxy) {
-            leaf = hop;
-        }
-        if let Some(latency) = self.tested_latency(leaf) {
-            return latency;
-        }
-
-        let mut url = test_url;
-        let proxies = std::iter::once(Some(proxy)).chain(self.hops(proxy).map(|(_, next)| next));
-        for proxy in proxies {
-            let Some(proxy) = proxy else {
-                return Latency::Unknown;
-            };
-            if url.is_empty() {
-                url = &proxy.test_url;
-            }
-            match proxy.health(url) {
-                (false, _) => return Latency::Unavailable,
-                (true, Some(delay)) => return Latency::Measured(delay),
-                (true, None) => {}
+        let mut url = group_url.trim();
+        let mut leaf = (name, target);
+        if target.all.is_some() {
+            url = target.test_url.trim();
+            for (hop, next) in self.hops(target) {
+                let Some(proxy) = next else {
+                    return Latency::Unknown;
+                };
+                leaf = (hop, proxy);
+                if proxy.all.is_some() {
+                    url = proxy.test_url.trim();
+                }
             }
         }
-        Latency::Untested
-    }
-
-    fn tested_latency(&self, name: &str) -> Option<Latency> {
-        let delay = *self.tested.get(name)?;
-        Some(if delay == 0 {
-            Latency::Unavailable
-        } else {
-            Latency::Measured(delay)
-        })
+        let (leaf_name, leaf_proxy) = leaf;
+        let local = self.catalog.proxies.get(leaf_name);
+        let provider_url = local
+            .is_none()
+            .then(|| {
+                self.providers
+                    .and_then(|providers| providers.test_url(leaf_name))
+            })
+            .flatten();
+        let url = choose_healthcheck_url(&leaf_proxy.test_url, provider_url, url);
+        match leaf_proxy.health(url) {
+            (false, _) => Latency::Unavailable,
+            (true, Some(delay)) => Latency::Measured(delay),
+            (true, None) => Latency::Untested,
+        }
     }
 }
 

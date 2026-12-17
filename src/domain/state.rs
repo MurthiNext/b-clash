@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::settings::IpPuritySite;
 use serde::{Deserialize, Serialize};
@@ -41,15 +41,14 @@ pub struct BackendState {
     pub log_level: Option<LogLevel>,
     pub switching: bool,
     pub switch_error: Option<String>,
-    pub testing: Option<TestProgress>,
-    pub tested: HashMap<String, u16>,
+    pub healthchecking: Option<TestProgress>,
     pub ip_purity_testing: Option<TestProgress>,
     pub ip_purity: BTreeMap<IpPuritySite, BTreeMap<String, IpPurity>>,
 }
 
 impl BackendState {
     pub fn update_proxies(&mut self, mut result: Result<Catalog, String>) {
-        if self.testing.is_some()
+        if self.healthchecking.is_some()
             && let (Ok(current), Some(previous)) = (&mut result, &mut self.proxies.value)
         {
             current.keep_health_from(previous);
@@ -58,7 +57,7 @@ impl BackendState {
     }
 
     pub fn update_proxy_providers(&mut self, mut result: Result<ProxyProviders, String>) {
-        if self.testing.is_some()
+        if self.healthchecking.is_some()
             && let (Ok(current), Some(previous)) = (&mut result, &mut self.proxy_providers.value)
         {
             current.keep_health_from(previous);

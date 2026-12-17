@@ -267,8 +267,8 @@ impl Options {
                             ui.set_min_width(ui.available_width());
                             widgets::toggle_row(
                                 ui,
-                                &mut preferences.values.speedtest_on_start,
-                                i18n::get("bclash.core.speedtest_on_start"),
+                                &mut preferences.values.healthcheck_on_start,
+                                i18n::get("bclash.core.healthcheck_on_start"),
                                 ROW_HEIGHT,
                                 colors,
                             );
