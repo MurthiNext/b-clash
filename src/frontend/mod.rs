@@ -274,6 +274,7 @@ impl<'a> App<'a> {
         egui::SidePanel::left("sidebar")
             .exact_width(width)
             .resizable(false)
+            .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(palette.sidebar)

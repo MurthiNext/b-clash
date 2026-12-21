@@ -166,6 +166,7 @@ fn floating_progress(
 }
 
 impl Icon {
+    #[expect(dead_code)]
     pub const ALL: [Self; 24] = [
         Self::Proxy,
         Self::Rules,
