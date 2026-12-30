@@ -6,10 +6,6 @@ pub const GLOBAL_GROUP: &str = "GLOBAL";
 pub enum CoreStatus {
     #[default]
     Preparing,
-    Downloading {
-        received: u64,
-        total: u64,
-    },
     Extras {
         label: String,
         index: usize,
@@ -22,6 +18,13 @@ pub enum CoreStatus {
     Stopping,
     Stopped,
     Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelDownload {
+    pub version: String,
+    pub received: u64,
+    pub total: u64,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

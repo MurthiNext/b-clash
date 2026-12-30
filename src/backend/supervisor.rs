@@ -3,32 +3,156 @@ use std::{
     future::Future,
     io::{self, Write},
     path::Path,
-    sync::{Arc, Mutex},
+    process::ExitStatus,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::JoinHandle};
 
 use super::{
     Command, Context, Paths,
     api::Api,
     config::{Config, LocalController},
-    geo, install, ippuretest,
+    geo,
+    install::{self, StagedKernel},
+    ippuretest,
     process::Process,
     system_proxy::SystemProxyManager,
     traffic::TrafficRecorder,
 };
 use crate::{
-    domain::{BackendState, CoreStatus, KernelRelease, NoticeKind, SystemProxyState},
+    domain::{
+        BackendState, CoreStatus, KernelDownload, KernelRelease, NoticeKind, SystemProxyState,
+    },
     t,
 };
+
+struct DownloadJob {
+    id: u64,
+    handle: JoinHandle<()>,
+    installing: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct KernelDownloader {
+    paths: Arc<Paths>,
+    context: Context,
+    ready: mpsc::Sender<(u64, StagedKernel)>,
+    next_id: Arc<AtomicU64>,
+    slot: Arc<Mutex<Option<DownloadJob>>>,
+}
+
+impl KernelDownloader {
+    fn new(paths: Arc<Paths>, context: Context, ready: mpsc::Sender<(u64, StagedKernel)>) -> Self {
+        Self {
+            paths,
+            context,
+            ready,
+            next_id: Arc::new(AtomicU64::new(1)),
+            slot: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub(super) fn start(&self, release: KernelRelease) {
+        let mut slot = self.slot.lock().expect("Download slot lock poisoned");
+        if slot.is_some() {
+            return;
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.context.update(|state| {
+            state.kernel_download = Some(KernelDownload {
+                version: release.version.clone(),
+                received: 0,
+                total: release.asset_size,
+            });
+        });
+
+        let binary = self.paths.binary();
+        let context = self.context.clone();
+        let ready = self.ready.clone();
+        let slot_ref = Arc::clone(&self.slot);
+        let handle = tokio::spawn(async move {
+            match install::stage_release(&binary, &release, &context).await {
+                Ok(staged) => {
+                    let _ = ready.send((id, staged)).await;
+                }
+                Err(error) => {
+                    let mut guard = slot_ref.lock().expect("Download slot lock poisoned");
+                    if guard.as_ref().is_some_and(|job| job.id == id) {
+                        *guard = None;
+                        drop(guard);
+                        context.update(|state| state.kernel_download = None);
+                        context
+                            .notify(NoticeKind::Error, t!("bclash.error.kernel_download", error));
+                    }
+                }
+            }
+        });
+        *slot = Some(DownloadJob {
+            id,
+            handle,
+            installing: false,
+        });
+    }
+
+    pub(super) fn cancel(&self) {
+        let aborted = {
+            let mut slot = self.slot.lock().expect("Download slot lock poisoned");
+            if slot.as_ref().is_some_and(|job| job.installing) {
+                return;
+            }
+            slot.take()
+        };
+        if let Some(job) = aborted {
+            job.handle.abort();
+            self.context.update(|state| state.kernel_download = None);
+        }
+    }
+
+    fn begin_install(&self, id: u64) -> bool {
+        let mut slot = self.slot.lock().expect("Download slot lock poisoned");
+        let Some(job) = slot.as_mut().filter(|job| job.id == id) else {
+            return false;
+        };
+        job.installing = true;
+        true
+    }
+
+    fn finish_install(&self) {
+        let mut slot = self.slot.lock().expect("Download slot lock poisoned");
+        *slot = None;
+        drop(slot);
+        self.context.update(|state| state.kernel_download = None);
+    }
+
+    fn shutdown(&self) {
+        let job = self
+            .slot
+            .lock()
+            .expect("Download slot lock poisoned")
+            .take();
+        if let Some(job) = job {
+            job.handle.abort();
+        }
+    }
+}
+
+enum Action {
+    Start,
+    Stop,
+    Install(StagedKernel),
+}
 
 pub(crate) async fn run(
     paths: Arc<Paths>,
     context: Context,
     mut commands: mpsc::Receiver<Command>,
 ) {
-    let mut next = Some(Command::Start);
-    let mut restart_after_switch = false;
+    let mut next = Some(Action::Start);
+    let mut restart_after_install = false;
     let mut lock = None;
     let traffic = Arc::new(Mutex::new(TrafficRecorder::new(
         paths.config_dir.join("traffic.json"),
@@ -36,41 +160,45 @@ pub(crate) async fn run(
     let system_proxy = Arc::new(Mutex::new(SystemProxyManager::new(
         paths.config_dir.join("system-proxy.json"),
     )));
-    while let Some(command) = next {
-        match command {
-            Command::Stop => {
-                restart_after_switch = false;
+    let (staged_tx, mut staged_rx) = mpsc::channel(1);
+    let downloader = KernelDownloader::new(paths.clone(), context.clone(), staged_tx);
+
+    while let Some(action) = next {
+        match action {
+            Action::Stop => {
+                restart_after_install = false;
                 restore_system_proxy(&system_proxy, &context);
                 reset(&context, CoreStatus::Stopped);
-                next = next_control(&mut commands, &context).await;
+                next = next_action(&mut commands, &mut staged_rx, &downloader, &context).await;
                 continue;
             }
-            Command::Download => {
-                restart_after_switch = false;
+            Action::Install(staged) => {
+                let restart = std::mem::take(&mut restart_after_install);
                 restore_system_proxy(&system_proxy, &context);
-                next = download_kernel(&paths, &context, &mut commands).await;
+                next = install_staged(
+                    &paths,
+                    &context,
+                    &mut commands,
+                    &mut staged_rx,
+                    &downloader,
+                    staged,
+                    restart,
+                )
+                .await;
                 continue;
             }
-            Command::SwitchKernel(release) => {
-                let restart = std::mem::take(&mut restart_after_switch);
-                restore_system_proxy(&system_proxy, &context);
-                next = switch_kernel(&paths, &context, &mut commands, release, restart).await;
-                continue;
-            }
-            Command::Start => {
-                restart_after_switch = false;
-            }
-            other => {
-                apply_command(&context, other);
-                next = next_control(&mut commands, &context).await;
-                continue;
+            Action::Start => {
+                restart_after_install = false;
             }
         }
+
         reset(&context, CoreStatus::Preparing);
-        let started = start_or_command(
+        let started = start_or_action(
             &paths,
             &context,
             &mut commands,
+            &mut staged_rx,
+            &downloader,
             &mut lock,
             &traffic,
             &system_proxy,
@@ -78,11 +206,11 @@ pub(crate) async fn run(
         .await;
         let (mut process, api) = match started {
             StartResult::Ready(process, api) => (*process, *api),
-            StartResult::Command(command) => {
-                if matches!(command, Command::SwitchKernel(_)) {
-                    restart_after_switch = true;
+            StartResult::Action(action) => {
+                if matches!(action, Action::Install(_)) {
+                    restart_after_install = true;
                 }
-                next = Some(command);
+                next = Some(action);
                 continue;
             }
             StartResult::Closed => {
@@ -92,13 +220,33 @@ pub(crate) async fn run(
             StartResult::Failed(error) => {
                 restore_system_proxy(&system_proxy, &context);
                 reset(&context, CoreStatus::Failed(error));
-                next = next_control(&mut commands, &context).await;
+                next = next_action(&mut commands, &mut staged_rx, &downloader, &context).await;
                 continue;
             }
         };
 
-        let command = tokio::select! {
-            result = process.wait() => {
+        enum RunEvent {
+            Exited(io::Result<ExitStatus>),
+            Action(Option<Action>),
+        }
+
+        let event = tokio::select! {
+            result = process.wait() => RunEvent::Exited(result),
+            command = api.observe(
+                &context,
+                &paths,
+                &mut commands,
+                &downloader,
+                &traffic,
+                &system_proxy,
+            ) => RunEvent::Action(command.map(control_action)),
+            Some(staged) = next_staged(&mut staged_rx, &downloader) => {
+                RunEvent::Action(Some(Action::Install(staged)))
+            }
+        };
+
+        let action = match event {
+            RunEvent::Exited(result) => {
                 let error = match result {
                     Ok(status) => t!("bclash.error.mihomo_exited", status),
                     Err(error) => t!("bclash.error.kernel_process", error.kind()),
@@ -107,47 +255,78 @@ pub(crate) async fn run(
                 restore_system_proxy(&system_proxy, &context);
                 finish_traffic(&traffic, &context);
                 reset(&context, CoreStatus::Failed(error));
-                next = next_control(&mut commands, &context).await;
+                next = next_action(&mut commands, &mut staged_rx, &downloader, &context).await;
                 continue;
             }
-            command = api.observe(&context, &paths, &mut commands, &traffic, &system_proxy) => command,
+            RunEvent::Action(action) => action,
         };
-        if matches!(command, Some(Command::SwitchKernel(_))) {
-            restart_after_switch = true;
+
+        if matches!(action, Some(Action::Install(_))) {
+            restart_after_install = true;
         }
         restore_system_proxy(&system_proxy, &context);
         reset(&context, CoreStatus::Stopping);
         finish_traffic(&traffic, &context);
         match process.stop().await {
-            Ok(()) => next = command,
+            Ok(()) => next = action,
             Err(error) => {
                 drop(process);
+                if matches!(action, Some(Action::Install(_))) {
+                    downloader.finish_install();
+                }
                 reset(
                     &context,
                     CoreStatus::Failed(t!("bclash.error.kernel_process", error.kind())),
                 );
-                next = match command {
-                    Some(_) => next_control(&mut commands, &context).await,
+                next = match action {
+                    Some(_) => {
+                        next_action(&mut commands, &mut staged_rx, &downloader, &context).await
+                    }
                     None => None,
                 };
             }
         }
     }
+
+    downloader.shutdown();
     restore_system_proxy(&system_proxy, &context);
     finish_traffic(&traffic, &context);
 }
 
+fn control_action(command: Command) -> Action {
+    match command {
+        Command::Start => Action::Start,
+        Command::Stop => Action::Stop,
+        _ => unreachable!("Only Start and Stop are lifecycle control commands"),
+    }
+}
+
+async fn next_staged(
+    staged_rx: &mut mpsc::Receiver<(u64, StagedKernel)>,
+    downloader: &KernelDownloader,
+) -> Option<StagedKernel> {
+    while let Some((id, staged)) = staged_rx.recv().await {
+        if downloader.begin_install(id) {
+            return Some(staged);
+        }
+    }
+    None
+}
+
 enum StartResult {
     Ready(Box<Process>, Box<Api>),
-    Command(Command),
+    Action(Action),
     Closed,
     Failed(String),
 }
 
-async fn start_or_command(
+#[expect(clippy::too_many_arguments)]
+async fn start_or_action(
     paths: &Paths,
     context: &Context,
     commands: &mut mpsc::Receiver<Command>,
+    staged_rx: &mut mpsc::Receiver<(u64, StagedKernel)>,
+    downloader: &KernelDownloader,
     lock: &mut Option<File>,
     traffic: &Arc<Mutex<TrafficRecorder>>,
     system_proxy: &Arc<Mutex<SystemProxyManager>>,
@@ -162,14 +341,14 @@ async fn start_or_command(
                     return StartResult::Closed;
                 };
                 match command {
-                    control @ (Command::Start
-                    | Command::Stop
-                    | Command::Download
-                    | Command::SwitchKernel(_)) => {
-                        return StartResult::Command(control);
+                    control @ (Command::Start | Command::Stop) => {
+                        return StartResult::Action(control_action(control));
                     }
-                    other => apply_command(context, other),
+                    other => apply_command(context, downloader, other),
                 }
+            }
+            Some(staged) = next_staged(staged_rx, downloader) => {
+                return StartResult::Action(Action::Install(staged));
             }
             result = &mut future => return match result {
                 Ok((process, api)) => StartResult::Ready(Box::new(process), Box::new(api)),
@@ -179,34 +358,41 @@ async fn start_or_command(
     }
 }
 
-async fn next_control(
+async fn next_action(
     commands: &mut mpsc::Receiver<Command>,
+    staged_rx: &mut mpsc::Receiver<(u64, StagedKernel)>,
+    downloader: &KernelDownloader,
     context: &Context,
-) -> Option<Command> {
+) -> Option<Action> {
     loop {
-        let command = commands.recv().await?;
-        match command {
-            control @ (Command::Start
-            | Command::Stop
-            | Command::Download
-            | Command::SwitchKernel(_)) => {
-                return Some(control);
+        tokio::select! {
+            biased;
+            command = commands.recv() => {
+                let command = command?;
+                match command {
+                    control @ (Command::Start | Command::Stop) => {
+                        return Some(control_action(control));
+                    }
+                    other => apply_command(context, downloader, other),
+                }
             }
-            other => apply_command(context, other),
+            Some(staged) = next_staged(staged_rx, downloader) => {
+                return Some(Action::Install(staged));
+            }
         }
     }
 }
 
-fn apply_command(context: &Context, command: Command) {
+fn apply_command(context: &Context, downloader: &KernelDownloader, command: Command) {
     match command {
         Command::ClearLogs => context.clear_logs(),
         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
         Command::SetHealthCheckOnStart(enabled) => context.set_healthcheck_on_start(enabled),
         Command::FetchReleases(request) => install::spawn_fetch_releases(context, request),
+        Command::SwitchKernel(release) => downloader.start(release),
+        Command::CancelDownload => downloader.cancel(),
         Command::Start
         | Command::Stop
-        | Command::Download
-        | Command::SwitchKernel(_)
         | Command::Select(_)
         | Command::SwitchMode(_)
         | Command::HealthCheck(_)
@@ -248,92 +434,42 @@ fn restore_system_proxy(system_proxy: &Arc<Mutex<SystemProxyManager>>, context: 
     });
 }
 
-async fn download_kernel(
+async fn install_staged(
     paths: &Paths,
     context: &Context,
     commands: &mut mpsc::Receiver<Command>,
-) -> Option<Command> {
-    reset(context, CoreStatus::Preparing);
-    let binary = paths.binary();
-    match phase(install::download(&binary, context), commands, context).await {
-        Phase::Cancelled => {
-            reset(context, CoreStatus::Stopped);
-            return next_control(commands, context).await;
-        }
-        Phase::Failed(error) => {
-            reset(
-                context,
-                CoreStatus::Failed(t!("bclash.error.kernel_download", error)),
-            );
-            return next_control(commands, context).await;
-        }
-        Phase::Done(version) => {
-            context.update(|state| state.installed_version = Some(version));
-        }
-    }
-
-    let Some(extras) = complete_extras(paths, context, commands).await else {
-        reset(context, CoreStatus::Stopped);
-        return next_control(commands, context).await;
-    };
-
-    reset(context, CoreStatus::Stopped);
-    if extras.is_empty() {
-        context.notify(NoticeKind::Success, t!("bclash.core.toast.downloaded"));
-    } else {
-        context.notify(
-            NoticeKind::Success,
-            t!(
-                "bclash.core.toast.extras_completed",
-                extras.join(t!("bclash.common.list_separator"))
-            ),
-        );
-    }
-    next_control(commands, context).await
-}
-
-async fn switch_kernel(
-    paths: &Paths,
-    context: &Context,
-    commands: &mut mpsc::Receiver<Command>,
-    release: KernelRelease,
+    staged_rx: &mut mpsc::Receiver<(u64, StagedKernel)>,
+    downloader: &KernelDownloader,
+    staged: StagedKernel,
     restart: bool,
-) -> Option<Command> {
-    reset(context, CoreStatus::Preparing);
-    context.update(|state| state.switching_version = Some(release.version.clone()));
-    let binary = paths.binary();
-    match phase(
-        install::download_release(&binary, &release, context),
-        commands,
-        context,
-    )
-    .await
-    {
-        Phase::Cancelled => {
-            reset(context, CoreStatus::Stopped);
-            return next_control(commands, context).await;
+) -> Option<Action> {
+    let result = staged.install(&paths.binary()).await;
+    downloader.finish_install();
+    let version = match result {
+        Ok(version) => {
+            context.update(|state| state.installed_version = Some(version.clone()));
+            version
         }
-        Phase::Failed(error) => {
-            reset(
-                context,
-                CoreStatus::Failed(t!("bclash.error.kernel_download", error)),
-            );
-            return next_control(commands, context).await;
+        Err(error) => {
+            let message = t!("bclash.error.kernel_download", error);
+            context.notify(NoticeKind::Error, message.clone());
+            reset(context, CoreStatus::Failed(message));
+            return next_action(commands, staged_rx, downloader, context).await;
         }
-        Phase::Done(()) => {
-            context.update(|state| state.installed_version = Some(release.version.clone()));
-        }
-    }
-
-    let Some(extras) = complete_extras(paths, context, commands).await else {
-        reset(context, CoreStatus::Stopped);
-        return next_control(commands, context).await;
     };
 
     context.notify(
         NoticeKind::Success,
-        t!("bclash.core.toast.switched", release.version),
+        t!("bclash.core.toast.switched", version),
     );
+    if restart {
+        return Some(Action::Start);
+    }
+
+    let Some(extras) = complete_extras(paths, context, commands, downloader).await else {
+        reset(context, CoreStatus::Stopped);
+        return next_action(commands, staged_rx, downloader, context).await;
+    };
     if !extras.is_empty() {
         context.notify(
             NoticeKind::Success,
@@ -343,17 +479,15 @@ async fn switch_kernel(
             ),
         );
     }
-    if restart {
-        return Some(Command::Start);
-    }
     reset(context, CoreStatus::Stopped);
-    next_control(commands, context).await
+    next_action(commands, staged_rx, downloader, context).await
 }
 
 async fn complete_extras(
     paths: &Paths,
     context: &Context,
     commands: &mut mpsc::Receiver<Command>,
+    downloader: &KernelDownloader,
 ) -> Option<Vec<&'static str>> {
     let config = init_config(&paths.config)
         .map_err(|error| t!("bclash.error.write", "config.yaml", error.kind()))
@@ -362,6 +496,7 @@ async fn complete_extras(
         Ok(config) => match phase(
             geo::complete(&paths.work, &config, context),
             commands,
+            downloader,
             context,
         )
         .await
@@ -398,6 +533,7 @@ enum Phase<T> {
 async fn phase<T>(
     future: impl Future<Output = Result<T, String>>,
     commands: &mut mpsc::Receiver<Command>,
+    downloader: &KernelDownloader,
     context: &Context,
 ) -> Phase<T> {
     tokio::pin!(future);
@@ -406,8 +542,8 @@ async fn phase<T>(
             biased;
             command = commands.recv() => match command {
                 Some(Command::Stop) | None => return Phase::Cancelled,
-                Some(Command::Start | Command::Download | Command::SwitchKernel(_)) => {}
-                Some(other) => apply_command(context, other),
+                Some(Command::Start) => {}
+                Some(other) => apply_command(context, downloader, other),
             },
             result = &mut future => return match result {
                 Ok(value) => Phase::Done(value),
@@ -526,12 +662,7 @@ fn reset(context: &Context, core: CoreStatus) {
         let ip_purity = std::mem::take(&mut state.ip_purity);
         let releases = std::mem::take(&mut state.releases);
         let installed_version = state.installed_version.take();
-        let switching_version = (!matches!(
-            core,
-            CoreStatus::Stopped | CoreStatus::Failed(_) | CoreStatus::Running
-        ))
-        .then(|| state.switching_version.take())
-        .flatten();
+        let kernel_download = state.kernel_download.take();
         let system_proxy = SystemProxyState {
             desired: state.system_proxy.desired,
             active: state.system_proxy.active,
@@ -549,7 +680,7 @@ fn reset(context: &Context, core: CoreStatus) {
             ip_purity,
             releases,
             installed_version,
-            switching_version,
+            kernel_download,
             system_proxy,
             core,
             ..BackendState::default()

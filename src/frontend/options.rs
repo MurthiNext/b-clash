@@ -807,10 +807,8 @@ fn core_card(
             ui.add_space(4.0);
             let controls_width = 28.0 * 2.0 + 4.0;
             let stage_width = (ui.available_width() - controls_width - 10.0).max(80.0);
-            let has_progress = matches!(
-                data.core,
-                CoreStatus::Downloading { total, .. } if total > 0
-            ) || matches!(data.core, CoreStatus::Extras { .. });
+            let has_progress =
+                data.kernel_download.is_some() || matches!(data.core, CoreStatus::Extras { .. });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 if has_progress {
@@ -901,7 +899,7 @@ fn core_control_icons(
             t!("bclash.core.install_first_hint"),
             None,
         ),
-        CoreStatus::Preparing | CoreStatus::Downloading { .. } | CoreStatus::Extras { .. } => (
+        CoreStatus::Preparing | CoreStatus::Extras { .. } => (
             Icon::Close,
             true,
             colors.secondary,
@@ -1041,13 +1039,11 @@ fn core_releases_section(
         .filter(|release| *show_prerelease || !release.prerelease)
         .collect();
     let list_height = RELEASE_VISIBLE_ROWS * RELEASE_ROW_HEIGHT;
-    let core_busy = matches!(
-        data.core,
-        CoreStatus::Preparing
-            | CoreStatus::Downloading { .. }
-            | CoreStatus::Extras { .. }
-            | CoreStatus::Stopping
-    );
+    let core_busy = data.kernel_download.is_some()
+        || matches!(
+            data.core,
+            CoreStatus::Preparing | CoreStatus::Extras { .. } | CoreStatus::Stopping
+        );
 
     Frame::new()
         .fill(colors.panel)
@@ -1131,19 +1127,32 @@ fn core_releases_section(
                         let is_current = current_version.is_some_and(|current| {
                             current == release.version || current == release.tag
                         });
-                        let is_switching =
-                            data.switching_version.as_deref() == Some(release.version.as_str());
-                        if let Some(target) = release_row(
+                        let download_state = data
+                            .kernel_download
+                            .as_ref()
+                            .filter(|download| download.version == release.version)
+                            .map(|download| {
+                                if download.total > 0 && download.received >= download.total {
+                                    RowDownloadState::Installing
+                                } else {
+                                    RowDownloadState::Downloading
+                                }
+                            });
+                        if let Some(action) = release_row(
                             ui,
                             colors,
                             release,
                             is_current,
-                            is_switching,
+                            download_state,
                             installed,
                             core_busy,
                         ) {
-                            *error = (!backend.send(Command::SwitchKernel(target)))
-                                .then(|| t!("bclash.core.busy").to_owned());
+                            let command = match action {
+                                ReleaseAction::Switch(target) => Command::SwitchKernel(target),
+                                ReleaseAction::Cancel => Command::CancelDownload,
+                            };
+                            *error =
+                                (!backend.send(command)).then(|| t!("bclash.core.busy").to_owned());
                         }
                         if index + 1 < visible.len() || has_footer {
                             let y = ui.cursor().top();
@@ -1213,15 +1222,26 @@ fn core_releases_section(
         });
 }
 
+#[derive(Clone, Copy)]
+enum RowDownloadState {
+    Downloading,
+    Installing,
+}
+
+enum ReleaseAction {
+    Switch(KernelRelease),
+    Cancel,
+}
+
 fn release_row(
     ui: &mut Ui,
     colors: Palette,
     release: &KernelRelease,
     is_current: bool,
-    is_switching: bool,
+    download_state: Option<RowDownloadState>,
     installed: bool,
     core_busy: bool,
-) -> Option<KernelRelease> {
+) -> Option<ReleaseAction> {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), RELEASE_ROW_HEIGHT),
         Sense::hover(),
@@ -1246,7 +1266,7 @@ fn release_row(
         );
     }
 
-    let mut chosen = None;
+    let mut action = None;
     let inner = rect.shrink2(Vec2::new(10.0, 0.0));
     let mut row = ui.new_child(
         UiBuilder::new()
@@ -1289,42 +1309,60 @@ fn release_row(
 
     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        if is_switching {
-            let (slot, _) =
-                ui.allocate_exact_size(Vec2::new(RELEASE_ACTION_WIDTH, 22.0), Sense::hover());
-            ui.painter().text(
-                slot.center(),
-                egui::Align2::CENTER_CENTER,
-                t!("bclash.core.releases.switching"),
-                egui::FontId::proportional(12.0),
-                colors.accent_text,
-            );
-        } else if is_current {
-            let (slot, _) =
-                ui.allocate_exact_size(Vec2::new(RELEASE_ACTION_WIDTH, 22.0), Sense::hover());
-            ui.painter().text(
-                slot.center(),
-                egui::Align2::CENTER_CENTER,
-                t!("bclash.core.releases.current"),
-                egui::FontId::proportional(12.0),
-                colors.accent_text,
-            );
-        } else {
-            let label = if installed {
-                t!("bclash.core.releases.switch")
-            } else {
-                t!("bclash.core.releases.install")
-            };
-            let button = ui.add_enabled(
-                !core_busy,
-                Button::new(RichText::new(label).size(12.0).color(colors.secondary))
+        match download_state {
+            Some(RowDownloadState::Downloading) => {
+                let button = ui.add(
+                    Button::new(
+                        RichText::new(t!("bclash.core.cancel"))
+                            .size(12.0)
+                            .color(colors.red),
+                    )
                     .min_size(Vec2::new(RELEASE_ACTION_WIDTH, 22.0))
                     .corner_radius(6),
-            );
-            if core_busy {
-                button.on_disabled_hover_text(t!("bclash.core.busy"));
-            } else if button.clicked() {
-                chosen = Some(release.clone());
+                );
+                if button.clicked() {
+                    action = Some(ReleaseAction::Cancel);
+                }
+            }
+            Some(RowDownloadState::Installing) => {
+                let (slot, _) =
+                    ui.allocate_exact_size(Vec2::new(RELEASE_ACTION_WIDTH, 22.0), Sense::hover());
+                ui.painter().text(
+                    slot.center(),
+                    egui::Align2::CENTER_CENTER,
+                    t!("bclash.core.releases.switching"),
+                    egui::FontId::proportional(12.0),
+                    colors.accent_text,
+                );
+            }
+            None if is_current => {
+                let (slot, _) =
+                    ui.allocate_exact_size(Vec2::new(RELEASE_ACTION_WIDTH, 22.0), Sense::hover());
+                ui.painter().text(
+                    slot.center(),
+                    egui::Align2::CENTER_CENTER,
+                    t!("bclash.core.releases.current"),
+                    egui::FontId::proportional(12.0),
+                    colors.accent_text,
+                );
+            }
+            None => {
+                let label = if installed {
+                    t!("bclash.core.releases.switch")
+                } else {
+                    t!("bclash.core.releases.install")
+                };
+                let button = ui.add_enabled(
+                    !core_busy,
+                    Button::new(RichText::new(label).size(12.0).color(colors.secondary))
+                        .min_size(Vec2::new(RELEASE_ACTION_WIDTH, 22.0))
+                        .corner_radius(6),
+                );
+                if core_busy {
+                    button.on_disabled_hover_text(t!("bclash.core.busy"));
+                } else if button.clicked() {
+                    action = Some(ReleaseAction::Switch(release.clone()));
+                }
             }
         }
         if !release.published_at.is_empty() {
@@ -1336,7 +1374,7 @@ fn release_row(
         }
     });
 
-    chosen
+    action
 }
 
 pub fn status(ui: &mut Ui, colors: Palette, data: &BackendState) {
@@ -1345,18 +1383,18 @@ pub fn status(ui: &mut Ui, colors: Palette, data: &BackendState) {
             (t!("bclash.core.status.controller"), colors.orange)
         }
         CoreStatus::Preparing => (t!("bclash.core.status.preparing"), colors.muted),
-        CoreStatus::Downloading { .. } => {
-            (t!("bclash.core.status.downloading"), colors.accent_text)
-        }
         CoreStatus::Extras { .. } => (t!("bclash.core.status.extras"), colors.accent_text),
         CoreStatus::Starting => (t!("bclash.core.start_kernel"), colors.accent_text),
         CoreStatus::Stopping => (t!("bclash.core.status.stopping"), colors.muted),
+        CoreStatus::Running => (t!("bclash.core.status.running"), colors.green),
+        CoreStatus::Stopped | CoreStatus::Failed(_) if data.kernel_download.is_some() => {
+            (t!("bclash.core.status.downloading"), colors.accent_text)
+        }
         CoreStatus::Stopped => (t!("bclash.core.status.stopped"), colors.muted),
         CoreStatus::Failed(_) => (t!("bclash.core.status.failed"), colors.red),
-        CoreStatus::Running => (t!("bclash.core.status.running"), colors.green),
     };
     let hover = match &data.core {
-        CoreStatus::Failed(error) => error,
+        CoreStatus::Failed(error) if data.kernel_download.is_none() => error,
         _ => data
             .version
             .error
@@ -1383,10 +1421,9 @@ pub fn welcome(ui: &mut Ui, colors: Palette, data: &BackendState) -> bool {
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                let icon = if matches!(
-                    data.core,
-                    CoreStatus::Downloading { .. } | CoreStatus::Extras { .. }
-                ) {
+                let icon = if data.kernel_download.is_some()
+                    || matches!(data.core, CoreStatus::Extras { .. })
+                {
                     Icon::Download
                 } else {
                     Icon::Options
@@ -1409,27 +1446,30 @@ pub fn welcome(ui: &mut Ui, colors: Palette, data: &BackendState) -> bool {
 }
 
 fn stage(ui: &mut Ui, colors: Palette, data: &BackendState) {
+    if let Some(download) = &data.kernel_download {
+        let fraction = if download.total > 0 {
+            (download.received as f32 / download.total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        ui.add(
+            ProgressBar::new(fraction)
+                .fill(colors.accent_text)
+                .show_percentage(),
+        );
+        let text = if download.total > 0 && download.received >= download.total {
+            t!("bclash.core.stage.verifying").to_owned()
+        } else if matches!(data.core, CoreStatus::Starting | CoreStatus::Running) {
+            t!("bclash.core.stage.downloading_restart", download.version)
+        } else {
+            t!("bclash.core.stage.downloading", download.version)
+        };
+        ui.label(RichText::new(text).color(colors.muted));
+        return;
+    }
+
     let hint = match &data.core {
         CoreStatus::Preparing => t!("bclash.core.stage.preparing"),
-        CoreStatus::Downloading { received, total } => {
-            if *total == 0 {
-                ui.label(RichText::new(t!("bclash.core.stage.release")).color(colors.muted));
-            } else {
-                let fraction = *received as f32 / *total as f32;
-                ui.add(
-                    ProgressBar::new(fraction)
-                        .fill(colors.accent_text)
-                        .show_percentage(),
-                );
-                let text = if received == total {
-                    t!("bclash.core.stage.verifying")
-                } else {
-                    t!("bclash.core.stage.downloading")
-                };
-                ui.label(RichText::new(text).color(colors.muted));
-            }
-            return;
-        }
         CoreStatus::Extras {
             label,
             index,

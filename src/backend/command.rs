@@ -16,8 +16,8 @@ pub enum ReleasesRequest {
 pub enum Command {
     Start,
     Stop,
-    Download,
     SwitchKernel(KernelRelease),
+    CancelDownload,
     FetchReleases(ReleasesRequest),
     Select(Selection),
     SwitchMode(RoutingMode),

@@ -14,14 +14,13 @@ use tempfile::NamedTempFile;
 use tokio::process::Command as ProcessCommand;
 
 use crate::{
-    domain::{CoreStatus, KernelRelease},
+    domain::{KernelDownload, KernelRelease},
     settings::GithubProxy,
     t,
 };
 
 use super::{Context, ReleasesRequest, net};
 
-const LATEST: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest";
 const RELEASES_API: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases";
 const TAGS_API: &str = "https://api.github.com/repos/MetaCubeX/mihomo/tags";
 const RELEASES: &str = "https://github.com/MetaCubeX/mihomo/releases/download";
@@ -209,77 +208,83 @@ async fn populate_commit_hashes(
     }
 }
 
-pub async fn download(binary: &Path, context: &Context) -> Result<String, String> {
-    let (platform, format) =
-        platform_spec().ok_or_else(|| t!("bclash.error.release_unavailable").to_owned())?;
-    let proxy = context.github_proxy();
-    context.update(|data| {
-        data.core = CoreStatus::Downloading {
-            received: 0,
-            total: 0,
-        };
-    });
-    let client = build_client(proxy, Duration::from_secs(180))?;
-    let release: Release = response(&client, LATEST)
-        .await?
-        .json()
-        .await
-        .map_err(|_| t!("bclash.error.release_unavailable").to_owned())?;
-    let parsed = parse_release(&release, platform, format)
-        .ok_or_else(|| t!("bclash.error.release_unavailable").to_owned())?;
-    download_with_client(binary, &parsed, &client, proxy, context).await?;
-    Ok(parsed.version)
+pub struct StagedKernel {
+    version: String,
+    file: NamedTempFile,
 }
 
-pub async fn download_release(
+impl StagedKernel {
+    pub async fn install(self, binary: &Path) -> Result<String, String> {
+        if let Ok(info) = binary.metadata()
+            && !info.is_file()
+        {
+            return Err(t!("bclash.error.kernel_path_occupied").to_owned());
+        }
+        let mut staged = self.file;
+        for attempt in 0..10 {
+            match staged.persist(binary) {
+                Ok(_) => return Ok(self.version),
+                Err(error)
+                    if cfg!(windows)
+                        && error.error.kind() == io::ErrorKind::PermissionDenied
+                        && attempt < 9 =>
+                {
+                    staged = error.file;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(error) => {
+                    return Err(t!("bclash.error.write", "bin", error.error.kind()));
+                }
+            }
+        }
+        unreachable!()
+    }
+}
+
+pub async fn stage_release(
     binary: &Path,
     release: &KernelRelease,
     context: &Context,
-) -> Result<(), String> {
+) -> Result<StagedKernel, String> {
     if !is_safe_segment(&release.tag) || !is_safe_segment(&release.asset_name) {
         return Err(t!("bclash.error.release_unavailable").to_owned());
     }
-    let proxy = context.github_proxy();
-    context.update(|data| {
-        data.core = CoreStatus::Downloading {
-            received: 0,
-            total: 0,
-        };
-    });
-    let client = build_client(proxy, Duration::from_secs(180))?;
-    download_with_client(binary, release, &client, proxy, context).await
-}
-
-async fn download_with_client(
-    binary: &Path,
-    release: &KernelRelease,
-    client: &Client,
-    proxy: GithubProxy,
-    context: &Context,
-) -> Result<(), String> {
     if let Ok(info) = binary.metadata()
         && !info.is_file()
     {
         return Err(t!("bclash.error.kernel_path_occupied").to_owned());
     }
-    let parent = binary.parent().expect("Kernel has a parent directory");
-    let disk_error = |err: io::Error| t!("bclash.error.write", "bin", err.kind());
-    std::fs::create_dir_all(parent).map_err(disk_error)?;
-
     let total = release.asset_size;
     if !(1..=MAX_ARCHIVE_BYTES).contains(&total) {
         return Err(t!("bclash.error.download_invalid", "mihomo"));
     }
+
+    let parent = binary
+        .parent()
+        .expect("Kernel has a parent directory")
+        .to_path_buf();
+    let disk_error = |err: io::Error| t!("bclash.error.write", "bin", err.kind());
+    std::fs::create_dir_all(&parent).map_err(disk_error)?;
+
+    let proxy = context.github_proxy();
+    context.update(|data| {
+        data.kernel_download = Some(KernelDownload {
+            version: release.version.clone(),
+            received: 0,
+            total,
+        });
+    });
+
+    let client = build_client(proxy, Duration::from_secs(180))?;
     let url = net::proxied(
         &format!("{RELEASES}/{}/{}", release.tag, release.asset_name),
         proxy,
     );
-    let mut download = response(client, &url).await?;
-    let mut archive = tempfile::tempfile_in(parent).map_err(disk_error)?;
+    let mut download = response(&client, &url).await?;
+    let mut archive = tempfile::tempfile_in(&parent).map_err(disk_error)?;
     let mut hash = release.asset_digest.is_some().then(Sha256::new);
     let mut received = 0;
     let mut displayed = 0;
-    context.update(|data| data.core = CoreStatus::Downloading { received, total });
     while let Some(chunk) = download
         .chunk()
         .await
@@ -296,34 +301,52 @@ async fn download_with_client(
         let percent = received * 100 / total;
         if percent != displayed {
             displayed = percent;
-            context.update(|data| data.core = CoreStatus::Downloading { received, total });
+            context.update(|data| {
+                if let Some(progress) = &mut data.kernel_download {
+                    progress.received = received;
+                    progress.total = total;
+                }
+            });
         }
     }
     if received != total {
         return Err(t!("bclash.error.download_verify").to_owned());
     }
+    context.update(|data| {
+        if let Some(progress) = &mut data.kernel_download {
+            progress.received = total;
+            progress.total = total;
+        }
+    });
     if let (Some(expected), Some(hash)) = (release.asset_digest.as_deref(), hash)
         && !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected)
     {
         return Err(t!("bclash.error.download_verify").to_owned());
     }
-    archive.rewind().map_err(disk_error)?;
-    let mut candidate = NamedTempFile::new_in(parent).map_err(disk_error)?;
-    unpack(archive, candidate.as_file_mut())
-        .map_err(|_| t!("bclash.error.download_verify").to_owned())?;
-    #[cfg(unix)]
-    {
-        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
-        candidate
-            .as_file()
-            .set_permissions(Permissions::from_mode(0o700))
-            .map_err(disk_error)?;
-    }
-    candidate.as_file().sync_all().map_err(disk_error)?;
-    candidate
-        .persist(binary)
-        .map_err(|err| disk_error(err.error))?;
-    Ok(())
+
+    let candidate = tokio::task::spawn_blocking(move || -> Result<NamedTempFile, String> {
+        archive.rewind().map_err(disk_error)?;
+        let mut candidate = NamedTempFile::new_in(&parent).map_err(disk_error)?;
+        unpack(archive, candidate.as_file_mut())
+            .map_err(|_| t!("bclash.error.download_verify").to_owned())?;
+        #[cfg(unix)]
+        {
+            use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+            candidate
+                .as_file()
+                .set_permissions(Permissions::from_mode(0o700))
+                .map_err(disk_error)?;
+        }
+        candidate.as_file().sync_all().map_err(disk_error)?;
+        Ok(candidate)
+    })
+    .await
+    .map_err(|_| t!("bclash.error.download_verify").to_owned())??;
+
+    Ok(StagedKernel {
+        version: release.version.clone(),
+        file: candidate,
+    })
 }
 
 pub async fn probe_installed_version(binary: &Path) -> Option<String> {
@@ -630,5 +653,42 @@ mod tests {
             parse_cli_version("Mihomo Meta alpha-9f8e7d6 windows amd64 with go1.24.0\n"),
             Some("alpha-9f8e7d6".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn staged_kernel_replaces_existing_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("mihomo.exe");
+        std::fs::write(&target, b"old-binary").unwrap();
+
+        let mut file = NamedTempFile::new_in(dir.path()).unwrap();
+        file.write_all(b"new-binary").unwrap();
+        let staged = StagedKernel {
+            version: "v1.19.17".to_owned(),
+            file,
+        };
+
+        let installed = staged.install(&target).await.unwrap();
+        assert_eq!(installed, "v1.19.17");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-binary");
+    }
+
+    #[test]
+    fn staged_kernel_cleans_up_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("mihomo.exe");
+        std::fs::write(&target, b"old-binary").unwrap();
+
+        let mut file = NamedTempFile::new_in(dir.path()).unwrap();
+        file.write_all(b"new-binary").unwrap();
+        let temp_path = file.path().to_path_buf();
+        let staged = StagedKernel {
+            version: "v1.19.17".to_owned(),
+            file,
+        };
+        drop(staged);
+
+        assert!(!temp_path.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old-binary");
     }
 }

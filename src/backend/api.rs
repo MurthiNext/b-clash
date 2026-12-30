@@ -24,6 +24,7 @@ use super::{
     Command, Context, Paths, Selection, TestScope,
     config::{Controller, HealthCheckConfig, SystemProxyTarget},
     geo, install, ippuretest,
+    supervisor::KernelDownloader,
     system_proxy::SystemProxyManager,
     traffic::TrafficRecorder,
 };
@@ -83,6 +84,7 @@ impl Api {
         context: &Context,
         paths: &Arc<Paths>,
         commands: &mut mpsc::Receiver<Command>,
+        downloader: &KernelDownloader,
         recorder: &Arc<Mutex<TrafficRecorder>>,
         system_proxy: &Arc<Mutex<SystemProxyManager>>,
     ) -> Option<Command> {
@@ -90,7 +92,7 @@ impl Api {
             state.endpoint = Some(self.controller.endpoint.to_string());
             state.log_level = self.controller.log_level;
         });
-        match self.wait_online(context, commands).await {
+        match self.wait_online(context, commands, downloader).await {
             Online::Ready => {}
             Online::Command(command) => return Some(command),
             Online::Closed => return None,
@@ -302,10 +304,9 @@ impl Api {
                         Command::FetchReleases(request) => {
                             install::spawn_fetch_releases(context, request);
                         }
-                        control @ (Command::Start
-                        | Command::Stop
-                        | Command::Download
-                        | Command::SwitchKernel(_)) => {
+                        Command::SwitchKernel(release) => downloader.start(release),
+                        Command::CancelDownload => downloader.cancel(),
+                        control @ (Command::Start | Command::Stop) => {
                             tasks.abort_all();
                             return Some(control);
                         }
@@ -324,6 +325,7 @@ impl Api {
         &self,
         context: &Context,
         commands: &mut mpsc::Receiver<Command>,
+        downloader: &KernelDownloader,
     ) -> Online {
         let started = time::Instant::now();
         let mut retry = Box::pin(time::sleep(Duration::ZERO));
@@ -335,15 +337,14 @@ impl Api {
                         return Online::Closed;
                     };
                     match command {
-                        control @ (Command::Start
-                        | Command::Stop
-                        | Command::Download
-                        | Command::SwitchKernel(_)) => {
+                        control @ (Command::Start | Command::Stop) => {
                             return Online::Command(control);
                         }
                         Command::FetchReleases(request) => {
                             install::spawn_fetch_releases(context, request);
                         }
+                        Command::SwitchKernel(release) => downloader.start(release),
+                        Command::CancelDownload => downloader.cancel(),
                         Command::ClearLogs => context.clear_logs(),
                         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
                         Command::SetHealthCheckOnStart(enabled) => {
@@ -363,7 +364,6 @@ impl Api {
                             context.update(|state| {
                                 state.core = CoreStatus::Running;
                                 state.installed_version = Some(version.version.clone());
-                                state.switching_version = None;
                                 state.version.update(Ok(version));
                             });
                             return Online::Ready;

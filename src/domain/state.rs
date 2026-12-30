@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Catalog, ConfiguredGroup, Connections, CoreStatus, Feed, GeoResources, IpPurity,
-    KernelReleasesState, Log, LogLevel, ProxyProviders, RoutingMode, RuleProviders, Rules,
-    SystemProxyState, TestProgress, Traffic, TrafficTotals, Version,
+    KernelDownload, KernelReleasesState, Log, LogLevel, ProxyProviders, RoutingMode, RuleProviders,
+    Rules, SystemProxyState, TestProgress, Traffic, TrafficTotals, Version,
 };
 
 pub const LOG_LIMIT: usize = 500;
@@ -21,7 +21,7 @@ pub struct BackendState {
     pub session: u64,
     pub core: CoreStatus,
     pub installed_version: Option<String>,
-    pub switching_version: Option<String>,
+    pub kernel_download: Option<KernelDownload>,
     pub releases: KernelReleasesState,
     pub owns_instance: bool,
     pub endpoint: Option<String>,

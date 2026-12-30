@@ -97,6 +97,7 @@ impl Serialize for StateView<'_> {
         }
         fields!(
             core,
+            kernel_download,
             sequence,
             session,
             owns_instance,
@@ -133,7 +134,7 @@ impl Serialize for StateView<'_> {
             Page::Logs => fields!(logs),
             Page::Connections => fields!(connections, traffic),
             Page::Traffic => fields!(traffic_history),
-            Page::Options => fields!(releases, installed_version, switching_version),
+            Page::Options => fields!(releases, installed_version),
         }
         map.end()
     }
