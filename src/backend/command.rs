@@ -20,6 +20,8 @@ pub enum Command {
     ClearLogs,
     SetGithubProxy(GithubProxy),
     SetHealthCheckOnStart(bool),
+    SetSystemProxy(bool),
+    SetTun(bool),
 }
 
 #[derive(Clone, Serialize, Deserialize)]

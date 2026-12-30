@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Catalog, ConfiguredGroup, Connections, CoreStatus, Feed, GeoResources, IpPurity, Log, LogLevel,
-    ProxyProviders, RoutingMode, RuleProviders, Rules, TestProgress, Traffic, TrafficTotals,
-    Version,
+    ProxyProviders, RoutingMode, RuleProviders, Rules, SystemProxyState, TestProgress, Traffic,
+    TrafficTotals, Version,
 };
 
 pub const LOG_LIMIT: usize = 500;
@@ -26,6 +26,10 @@ pub struct BackendState {
     pub routing_mode: Feed<RoutingMode>,
     pub changing_mode: bool,
     pub mode_error: Option<String>,
+    pub system_proxy: SystemProxyState,
+    pub tun_enabled: Feed<bool>,
+    pub tun_changing: bool,
+    pub tun_error: Option<String>,
     pub proxy_groups: Vec<ConfiguredGroup>,
     pub proxy_update_intervals: BTreeMap<String, i64>,
     pub rule_update_intervals: BTreeMap<String, i64>,

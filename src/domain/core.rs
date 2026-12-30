@@ -24,6 +24,16 @@ pub enum CoreStatus {
     Failed(String),
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SystemProxyState {
+    pub desired: bool,
+    pub active: bool,
+    pub changing: bool,
+    pub address: Option<String>,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct TestProgress {
     pub total: usize,

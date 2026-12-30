@@ -9,6 +9,7 @@ mod net;
 mod paths;
 mod process;
 mod supervisor;
+mod system_proxy;
 mod traffic;
 
 pub use command::{Command, Selection, TestScope};
@@ -37,12 +38,17 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub fn start(paths: Paths, proxy: GithubProxy, healthcheck_on_start: bool) -> io::Result<Self> {
+    pub fn start(
+        paths: Paths,
+        proxy: GithubProxy,
+        healthcheck_on_start: bool,
+        system_proxy: bool,
+    ) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()?;
-        let context = Context::new(proxy, healthcheck_on_start);
+        let context = Context::new(proxy, healthcheck_on_start, system_proxy);
         let paths = Arc::new(paths);
         let (commands, receiver) = mpsc::channel(64);
         let supervisor = runtime.spawn(supervisor::run(paths.clone(), context.clone(), receiver));

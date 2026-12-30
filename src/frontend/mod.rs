@@ -536,8 +536,13 @@ impl eframe::App for App<'_> {
         } else {
             TOAST_BOTTOM
         };
+        let synced_system_proxy = (data.sequence > 0).then_some(data.system_proxy.desired);
         drop(data);
         self.toasts.show(ctx, toast_bottom);
+
+        if let Some(system_proxy) = synced_system_proxy {
+            self.preferences.values.system_proxy = system_proxy;
+        }
 
         if self.preferences.values.github_proxy != previous.github_proxy {
             self.backend.send(Command::SetGithubProxy(

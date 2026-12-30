@@ -14,10 +14,11 @@ use super::{
     config::{Config, LocalController},
     geo, install, ippuretest,
     process::Process,
+    system_proxy::SystemProxyManager,
     traffic::TrafficRecorder,
 };
 use crate::{
-    domain::{BackendState, CoreStatus, NoticeKind},
+    domain::{BackendState, CoreStatus, NoticeKind, SystemProxyState},
     i18n,
 };
 
@@ -31,14 +32,19 @@ pub(crate) async fn run(
     let traffic = Arc::new(Mutex::new(TrafficRecorder::new(
         paths.config_dir.join("traffic.json"),
     )));
+    let system_proxy = Arc::new(Mutex::new(SystemProxyManager::new(
+        paths.config_dir.join("system-proxy.json"),
+    )));
     while let Some(command) = next {
         match command {
             Command::Stop => {
+                restore_system_proxy(&system_proxy, &context);
                 reset(&context, CoreStatus::Stopped);
                 next = next_control(&mut commands, &context).await;
                 continue;
             }
             Command::Download => {
+                restore_system_proxy(&system_proxy, &context);
                 next = download_kernel(&paths, &context, &mut commands).await;
                 continue;
             }
@@ -50,7 +56,15 @@ pub(crate) async fn run(
             }
         }
         reset(&context, CoreStatus::Preparing);
-        let started = start_or_command(&paths, &context, &mut commands, &mut lock, &traffic).await;
+        let started = start_or_command(
+            &paths,
+            &context,
+            &mut commands,
+            &mut lock,
+            &traffic,
+            &system_proxy,
+        )
+        .await;
         let (mut process, api) = match started {
             StartResult::Ready(process, api) => (*process, *api),
             StartResult::Command(command) => {
@@ -62,6 +76,7 @@ pub(crate) async fn run(
                 continue;
             }
             StartResult::Failed(error) => {
+                restore_system_proxy(&system_proxy, &context);
                 reset(&context, CoreStatus::Failed(error));
                 next = next_control(&mut commands, &context).await;
                 continue;
@@ -77,13 +92,15 @@ pub(crate) async fn run(
                     }
                 };
                 drop(process);
+                restore_system_proxy(&system_proxy, &context);
                 finish_traffic(&traffic, &context);
                 reset(&context, CoreStatus::Failed(error));
                 next = next_control(&mut commands, &context).await;
                 continue;
             }
-            command = api.observe(&context, &paths, &mut commands, &traffic) => command,
+            command = api.observe(&context, &paths, &mut commands, &traffic, &system_proxy) => command,
         };
+        restore_system_proxy(&system_proxy, &context);
         reset(&context, CoreStatus::Stopping);
         finish_traffic(&traffic, &context);
         match process.stop().await {
@@ -101,6 +118,7 @@ pub(crate) async fn run(
             }
         }
     }
+    restore_system_proxy(&system_proxy, &context);
     finish_traffic(&traffic, &context);
 }
 
@@ -117,8 +135,9 @@ async fn start_or_command(
     commands: &mut mpsc::Receiver<Command>,
     lock: &mut Option<File>,
     traffic: &Arc<Mutex<TrafficRecorder>>,
+    system_proxy: &Arc<Mutex<SystemProxyManager>>,
 ) -> StartResult {
-    let future = start(paths, context, lock, traffic);
+    let future = start(paths, context, lock, traffic, system_proxy);
     tokio::pin!(future);
     loop {
         tokio::select! {
@@ -168,7 +187,9 @@ fn apply_command(context: &Context, command: Command) {
         | Command::Select(_)
         | Command::SwitchMode(_)
         | Command::HealthCheck(_)
-        | Command::IpPureTest { .. } => {}
+        | Command::IpPureTest { .. }
+        | Command::SetSystemProxy(_)
+        | Command::SetTun(_) => {}
     }
 }
 
@@ -177,6 +198,31 @@ fn finish_traffic(traffic: &Arc<Mutex<TrafficRecorder>>, context: &Context) {
         .lock()
         .expect("Traffic recorder lock poisoned")
         .finish_session(context);
+}
+
+fn restore_system_proxy(system_proxy: &Arc<Mutex<SystemProxyManager>>, context: &Context) {
+    let mut manager = system_proxy.lock().expect("System proxy lock poisoned");
+    if !manager.has_pending_restore() {
+        context.update(|state| {
+            state.system_proxy.active = false;
+            state.system_proxy.changing = false;
+            state.system_proxy.address = None;
+        });
+        return;
+    }
+    let result = manager.disable();
+    context.update(|state| {
+        state.system_proxy.changing = false;
+        match result {
+            Ok(()) => {
+                state.system_proxy.active = false;
+                state.system_proxy.address = None;
+            }
+            Err(error) => {
+                state.system_proxy.error = Some(error);
+            }
+        }
+    });
 }
 
 async fn download_kernel(
@@ -293,6 +339,7 @@ async fn start(
     context: &Context,
     lock: &mut Option<File>,
     traffic: &Arc<Mutex<TrafficRecorder>>,
+    system_proxy: &Arc<Mutex<SystemProxyManager>>,
 ) -> Result<(Process, Api), String> {
     if lock.is_none() {
         let acquired = paths.lock().await;
@@ -302,6 +349,11 @@ async fn start(
             .load(context, acquired.is_ok());
         *lock = Some(acquired?);
         context.update(|state| state.owns_instance = true);
+        let desired = context.state().system_proxy.desired;
+        system_proxy
+            .lock()
+            .expect("System proxy lock poisoned")
+            .recover(desired);
         ippuretest::load(paths, context);
     }
     init_config(&paths.config)
@@ -310,6 +362,8 @@ async fn start(
     #[cfg(windows)]
     let store_fake_ip = config.stores_fake_ip();
     let healthchecks = config.healthcheck_config();
+    let proxy_target = config.system_proxy_target();
+    let has_tun_settings = config.has_tun_settings();
     let proxy_groups = config.proxy_groups.take().unwrap_or_default();
     let proxy_update_intervals = config.proxy_update_intervals();
     let rule_update_intervals = std::mem::take(&mut config.rule_providers);
@@ -336,7 +390,13 @@ async fn start(
     let mut controller = config.controller()?;
     controller.check_listeners()?;
     let local = controller.local.take();
-    let api = Api::new(controller, config_source, healthchecks)?;
+    let api = Api::new(
+        controller,
+        config_source,
+        healthchecks,
+        proxy_target,
+        has_tun_settings,
+    )?;
     context.update(|state| {
         state.core = CoreStatus::Starting;
         state.proxy_groups = proxy_groups;
@@ -376,12 +436,22 @@ fn reset(context: &Context, core: CoreStatus) {
         let owns_instance = state.owns_instance;
         let traffic_history = std::mem::take(&mut state.traffic_history);
         let ip_purity = std::mem::take(&mut state.ip_purity);
+        let system_proxy = SystemProxyState {
+            desired: state.system_proxy.desired,
+            active: state.system_proxy.active,
+            changing: false,
+            address: state.system_proxy.address.clone(),
+            error: (!matches!(core, CoreStatus::Preparing))
+                .then(|| state.system_proxy.error.clone())
+                .flatten(),
+        };
         *state = BackendState {
             sequence,
             session,
             owns_instance,
             traffic_history,
             ip_purity,
+            system_proxy,
             core,
             ..BackendState::default()
         };

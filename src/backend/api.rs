@@ -8,7 +8,11 @@ use std::{
 use futures_util::{StreamExt, stream};
 use reqwest::{Method, StatusCode, header::AUTHORIZATION};
 use serde::{Deserialize, de::DeserializeOwned};
-use tokio::{sync::mpsc, task::JoinSet, time};
+use tokio::{
+    sync::{Mutex as AsyncMutex, mpsc},
+    task::JoinSet,
+    time,
+};
 use tokio_tungstenite::{
     connect_async_with_config,
     tungstenite::{
@@ -18,8 +22,9 @@ use tokio_tungstenite::{
 
 use super::{
     Command, Context, Paths, Selection, TestScope,
-    config::{Controller, HealthCheckConfig},
+    config::{Controller, HealthCheckConfig, SystemProxyTarget},
     geo, ippuretest,
+    system_proxy::SystemProxyManager,
     traffic::TrafficRecorder,
 };
 use crate::{
@@ -42,6 +47,9 @@ pub struct Api {
     http: reqwest::Client,
     config_source: Arc<[u8]>,
     healthchecks: Arc<HealthCheckConfig>,
+    proxy_target: Option<SystemProxyTarget>,
+    has_tun_settings: bool,
+    config_patch: Arc<AsyncMutex<()>>,
 }
 
 impl Api {
@@ -49,6 +57,8 @@ impl Api {
         controller: Controller,
         config_source: Vec<u8>,
         healthchecks: HealthCheckConfig,
+        proxy_target: Option<SystemProxyTarget>,
+        has_tun_settings: bool,
     ) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .no_proxy()
@@ -62,6 +72,9 @@ impl Api {
             http,
             config_source: config_source.into(),
             healthchecks: Arc::new(healthchecks),
+            proxy_target,
+            has_tun_settings,
+            config_patch: Arc::new(AsyncMutex::new(())),
         })
     }
 
@@ -71,6 +84,7 @@ impl Api {
         paths: &Arc<Paths>,
         commands: &mut mpsc::Receiver<Command>,
         recorder: &Arc<Mutex<TrafficRecorder>>,
+        system_proxy: &Arc<Mutex<SystemProxyManager>>,
     ) -> Option<Command> {
         context.update(|state| {
             state.endpoint = Some(self.controller.endpoint.to_string());
@@ -83,6 +97,19 @@ impl Api {
         }
 
         let mut tasks = JoinSet::new();
+        if context.state().system_proxy.desired {
+            context.update(|state| {
+                state.system_proxy.changing = true;
+                state.system_proxy.error = None;
+            });
+            let api = self.clone();
+            let context = context.clone();
+            let system_proxy = Arc::clone(system_proxy);
+            tasks.spawn(async move {
+                api.run_set_system_proxy(context, system_proxy, true, true)
+                    .await;
+            });
+        }
         if context.healthcheck_on_start() {
             context.update(|state| state.healthchecking = Some(TestProgress::default()));
             let api = self.clone();
@@ -230,6 +257,45 @@ impl Api {
                         Command::SetHealthCheckOnStart(enabled) => {
                             context.set_healthcheck_on_start(enabled);
                         }
+                        Command::SetSystemProxy(enable) => {
+                            let busy = {
+                                let state = context.state();
+                                state.system_proxy.changing || state.tun_changing
+                            };
+                            if !busy {
+                                context.update(|state| {
+                                    state.system_proxy.changing = true;
+                                    state.system_proxy.error = None;
+                                    state.tun_error = None;
+                                });
+                                let api = self.clone();
+                                let context = context.clone();
+                                let system_proxy = Arc::clone(system_proxy);
+                                tasks.spawn(async move {
+                                    api.run_set_system_proxy(context, system_proxy, enable, false)
+                                        .await;
+                                });
+                            }
+                        }
+                        Command::SetTun(enable) => {
+                            let busy = {
+                                let state = context.state();
+                                state.system_proxy.changing || state.tun_changing
+                            };
+                            if !busy {
+                                context.update(|state| {
+                                    state.tun_changing = true;
+                                    state.tun_error = None;
+                                    state.system_proxy.error = None;
+                                });
+                                let api = self.clone();
+                                let context = context.clone();
+                                let system_proxy = Arc::clone(system_proxy);
+                                tasks.spawn(async move {
+                                    api.run_set_tun(context, system_proxy, enable).await;
+                                });
+                            }
+                        }
                         control @ (Command::Start | Command::Stop | Command::Download) => {
                             tasks.abort_all();
                             return Some(control);
@@ -268,7 +334,12 @@ impl Api {
                         Command::SetHealthCheckOnStart(enabled) => {
                             context.set_healthcheck_on_start(enabled);
                         }
-                        Command::Select(_) | Command::SwitchMode(_) | Command::HealthCheck(_) | Command::IpPureTest { .. } => {}
+                        Command::Select(_)
+                        | Command::SwitchMode(_)
+                        | Command::HealthCheck(_)
+                        | Command::IpPureTest { .. }
+                        | Command::SetSystemProxy(_)
+                        | Command::SetTun(_) => {}
                     }
                 }
                 _ = &mut retry => {
@@ -308,6 +379,7 @@ impl Api {
     }
 
     async fn run_switch_mode(&self, context: Context, mode: RoutingMode) {
+        let _guard = self.config_patch.lock().await;
         let result = self
             .send(
                 self.request(Method::PATCH, self.configs_url())
@@ -321,6 +393,250 @@ impl Api {
                 state.routing_mode.update(Ok(mode));
             }
         });
+    }
+
+    async fn run_set_system_proxy(
+        &self,
+        context: Context,
+        system_proxy: Arc<Mutex<SystemProxyManager>>,
+        enable: bool,
+        from_startup: bool,
+    ) {
+        if enable {
+            let Some(target) = self.proxy_target.clone() else {
+                let error = i18n::get("bclash.core.system_proxy_no_port").to_owned();
+                context.update(|state| {
+                    state.system_proxy.desired = false;
+                    state.system_proxy.active = false;
+                    state.system_proxy.changing = false;
+                    state.system_proxy.address = None;
+                    state.system_proxy.error = Some(error.clone());
+                });
+                if from_startup {
+                    context.notify(
+                        NoticeKind::Error,
+                        i18n::format("bclash.core.system_proxy_auto_failed", &[&error]),
+                    );
+                }
+                return;
+            };
+            let applied = tokio::task::spawn_blocking(move || {
+                system_proxy
+                    .lock()
+                    .expect("System proxy lock poisoned")
+                    .enable(&target)
+            })
+            .await
+            .unwrap_or_else(|error| {
+                Err(i18n::format(
+                    "bclash.core.system_proxy_apply_failed",
+                    &[&error],
+                ))
+            });
+            match applied {
+                Ok(server) => {
+                    let tun_result = self.disable_tun_if_enabled().await;
+                    context.update(|state| {
+                        state.system_proxy.desired = true;
+                        state.system_proxy.active = true;
+                        state.system_proxy.changing = false;
+                        state.system_proxy.address = Some(server);
+                        state.system_proxy.error = None;
+                        match tun_result {
+                            Ok(tun_enabled) => {
+                                state.tun_enabled.update(Ok(tun_enabled));
+                                state.tun_error = None;
+                            }
+                            Err(error) => {
+                                state.tun_error =
+                                    Some(i18n::format("bclash.core.tun_disable_failed", &[&error]));
+                            }
+                        }
+                    });
+                }
+                Err(error) => {
+                    context.update(|state| {
+                        state.system_proxy.desired = false;
+                        state.system_proxy.active = false;
+                        state.system_proxy.changing = false;
+                        state.system_proxy.address = None;
+                        state.system_proxy.error = Some(error.clone());
+                    });
+                    if from_startup {
+                        context.notify(
+                            NoticeKind::Error,
+                            i18n::format("bclash.core.system_proxy_auto_failed", &[&error]),
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
+        let disabled = tokio::task::spawn_blocking(move || {
+            system_proxy
+                .lock()
+                .expect("System proxy lock poisoned")
+                .disable()
+        })
+        .await
+        .unwrap_or_else(|error| {
+            Err(i18n::format(
+                "bclash.core.system_proxy_restore_failed",
+                &[&error],
+            ))
+        });
+        context.update(|state| {
+            state.system_proxy.changing = false;
+            match disabled {
+                Ok(()) => {
+                    state.system_proxy.desired = false;
+                    state.system_proxy.active = false;
+                    state.system_proxy.address = None;
+                    state.system_proxy.error = None;
+                }
+                Err(error) => {
+                    state.system_proxy.error = Some(error);
+                }
+            }
+        });
+    }
+
+    async fn run_set_tun(
+        &self,
+        context: Context,
+        system_proxy: Arc<Mutex<SystemProxyManager>>,
+        enable: bool,
+    ) {
+        #[cfg(windows)]
+        if enable && !crate::desktop::is_elevated() {
+            context.update(|state| {
+                state.tun_changing = false;
+                state.tun_error = Some(i18n::get("bclash.core.tun_admin_required").to_owned());
+            });
+            return;
+        }
+
+        let tun_result = {
+            let _guard = self.config_patch.lock().await;
+            let payload = if enable && !self.has_tun_settings {
+                serde_json::json!({
+                    "tun": {
+                        "enable": true,
+                        "stack": "mixed",
+                        "auto-route": true,
+                        "auto-detect-interface": true,
+                        "dns-hijack": ["any:53", "tcp://any:53"],
+                    }
+                })
+            } else {
+                serde_json::json!({ "tun": { "enable": enable } })
+            };
+            match self
+                .send(
+                    self.request(Method::PATCH, self.configs_url())
+                        .json(&payload),
+                )
+                .await
+            {
+                Ok(_) => self.query_tun_enabled().await,
+                Err(error) => Err(error),
+            }
+        };
+
+        match tun_result {
+            Ok(actual) if enable && !actual => {
+                context.update(|state| {
+                    state.tun_enabled.update(Ok(false));
+                    state.tun_changing = false;
+                    state.tun_error = Some(i18n::get("bclash.core.tun_enable_failed").to_owned());
+                });
+            }
+            Ok(actual) => {
+                let disable_proxy = if actual {
+                    let needs_disable = {
+                        let state = context.state();
+                        state.system_proxy.active || state.system_proxy.desired
+                    };
+                    if needs_disable {
+                        Some(
+                            tokio::task::spawn_blocking(move || {
+                                system_proxy
+                                    .lock()
+                                    .expect("System proxy lock poisoned")
+                                    .disable()
+                            })
+                            .await
+                            .unwrap_or_else(|error| {
+                                Err(i18n::format(
+                                    "bclash.core.system_proxy_restore_failed",
+                                    &[&error],
+                                ))
+                            }),
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                context.update(|state| {
+                    state.tun_enabled.update(Ok(actual));
+                    state.tun_changing = false;
+                    state.tun_error = None;
+                    if let Some(result) = disable_proxy {
+                        state.system_proxy.desired = false;
+                        match result {
+                            Ok(()) => {
+                                state.system_proxy.active = false;
+                                state.system_proxy.address = None;
+                                state.system_proxy.error = None;
+                            }
+                            Err(error) => {
+                                state.system_proxy.error = Some(error);
+                            }
+                        }
+                    }
+                });
+            }
+            Err(error) => {
+                context.update(|state| {
+                    state.tun_changing = false;
+                    state.tun_error =
+                        Some(i18n::format("bclash.core.tun_switch_failed", &[&error]));
+                });
+            }
+        }
+    }
+
+    async fn disable_tun_if_enabled(&self) -> Result<bool, String> {
+        let _guard = self.config_patch.lock().await;
+        if !self.query_tun_enabled().await? {
+            return Ok(false);
+        }
+        self.send(
+            self.request(Method::PATCH, self.configs_url())
+                .json(&serde_json::json!({ "tun": { "enable": false } })),
+        )
+        .await?;
+        self.query_tun_enabled().await
+    }
+
+    async fn query_tun_enabled(&self) -> Result<bool, String> {
+        #[derive(Deserialize)]
+        struct TunOnly {
+            #[serde(default)]
+            tun: Option<TunStatus>,
+        }
+
+        #[derive(Deserialize)]
+        struct TunStatus {
+            #[serde(default)]
+            enable: bool,
+        }
+
+        let configs = self.get::<TunOnly>("configs").await?;
+        Ok(configs.tun.is_some_and(|tun| tun.enable))
     }
 
     async fn run_healthcheck(&self, context: Context, scope: TestScope) {
@@ -444,8 +760,16 @@ impl Api {
 
     async fn configs(&self, context: Context, work: PathBuf) {
         #[derive(Deserialize)]
+        struct TunStatus {
+            #[serde(default)]
+            enable: bool,
+        }
+
+        #[derive(Deserialize)]
         struct Configs {
             mode: RoutingMode,
+            #[serde(default)]
+            tun: Option<TunStatus>,
             #[serde(flatten)]
             geo: GeoConfig,
         }
@@ -456,14 +780,21 @@ impl Api {
             refresh.tick().await;
             match self.get::<Configs>("configs").await {
                 Ok(config) => {
+                    let tun = config.tun.is_some_and(|tun| tun.enable);
                     let geo = geo::resources(&work, config.geo);
                     context.update(|state| {
-                        state.routing_mode.update(Ok(config.mode));
+                        if !state.changing_mode {
+                            state.routing_mode.update(Ok(config.mode));
+                        }
+                        if !state.tun_changing && !state.system_proxy.changing {
+                            state.tun_enabled.update(Ok(tun));
+                        }
                         state.geo.update(Ok(geo));
                     });
                 }
                 Err(error) => context.update(|state| {
                     state.routing_mode.update(Err(error.clone()));
+                    state.tun_enabled.update(Err(error.clone()));
                     state.geo.update(Err(error));
                 }),
             }

@@ -463,39 +463,162 @@ fn chevron(ui: &Ui, center: Pos2, open: bool, colors: Palette) {
     );
 }
 
-pub fn toggle_row(
+pub fn mode_button(
     ui: &mut Ui,
-    value: &mut bool,
-    label: &str,
+    active: bool,
+    title: &str,
+    subtitle: &str,
+    width: f32,
     height: f32,
     colors: Palette,
-) -> Rect {
-    let (rect, mut response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
-    if response.clicked() {
-        *value = !*value;
-        response.mark_changed();
+) -> Response {
+    let enabled = ui.is_enabled();
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width.max(0.0), height), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, active, title));
+
+    let lit = ui.ctx().animate_bool_with_time(response.id, active, 0.16);
+    let hovered = if enabled { hover(ui, &response) } else { 0.0 };
+    let pressed = if enabled && response.is_pointer_button_down_on() {
+        1.0
+    } else {
+        0.0
+    };
+
+    let dim_fill = colors.surface.lerp_to_gamma(colors.raised, 0.25);
+    let lit_fill = colors
+        .selected
+        .lerp_to_gamma(colors.accent, 0.24)
+        .lerp_to_gamma(colors.overlay, 0.04);
+    let mut fill = dim_fill.lerp_to_gamma(lit_fill, lit);
+    fill = fill.lerp_to_gamma(colors.overlay, (0.045 + 0.02 * lit) * hovered);
+    if pressed > 0.0 {
+        fill = fill.lerp_to_gamma(colors.panel, 0.08 * pressed);
     }
-    response
-        .widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *value, label));
-    ui.painter().text(
-        rect.left_center() + Vec2::new(2.0, 0.0),
-        Align2::LEFT_CENTER,
-        label,
+
+    let dim_border = colors.line.lerp_to_gamma(colors.overlay, 0.06 * hovered);
+    let lit_border = colors.accent.lerp_to_gamma(colors.accent_text, 0.28);
+    let border = if enabled && response.has_focus() {
+        colors.accent_text
+    } else {
+        dim_border.lerp_to_gamma(lit_border, lit)
+    };
+
+    let radius = 12.0;
+    let painter = ui.painter();
+    if lit > 0.01 {
+        painter.add(
+            egui::epaint::Shadow {
+                offset: [0, 2],
+                blur: (12.0 * lit).round() as u8,
+                spread: 0,
+                color: colors.accent.gamma_multiply(0.18 * lit),
+            }
+            .as_shape(rect, radius),
+        );
+    }
+    painter.rect(
+        rect,
+        radius,
+        fill,
+        Stroke::new(1.0 + 0.25 * lit, border),
+        StrokeKind::Inside,
+    );
+
+    let title_color = colors
+        .muted
+        .lerp_to_gamma(colors.secondary, 0.45 * hovered)
+        .lerp_to_gamma(colors.text, lit);
+    let subtitle_color = colors
+        .muted
+        .gamma_multiply(0.75 + 0.25 * hovered)
+        .lerp_to_gamma(colors.accent_text, lit);
+
+    let text_width = (rect.width() - 28.0).max(0.0);
+    let mut title_job = egui::text::LayoutJob::simple(
+        title.to_owned(),
+        FontId::proportional(15.5),
+        title_color,
+        text_width,
+    );
+    title_job.wrap.max_rows = 1;
+    title_job.wrap.break_anywhere = true;
+    let title_galley = painter.layout_job(title_job);
+
+    let mut sub_job = egui::text::LayoutJob::simple(
+        subtitle.to_owned(),
+        FontId::proportional(12.0),
+        subtitle_color,
+        text_width,
+    );
+    sub_job.wrap.max_rows = 1;
+    sub_job.wrap.break_anywhere = true;
+    let sub_galley = painter.layout_job(sub_job);
+
+    let gap = 5.0;
+    let total_height = title_galley.size().y + gap + sub_galley.size().y;
+    let top = rect.center().y - total_height * 0.5;
+    painter.galley(
+        Pos2::new(rect.center().x - title_galley.size().x * 0.5, top),
+        title_galley,
+        title_color,
+    );
+    painter.galley(
+        Pos2::new(
+            rect.center().x - sub_galley.size().x * 0.5,
+            top + total_height - sub_galley.size().y,
+        ),
+        sub_galley,
+        subtitle_color,
+    );
+
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+fn toggle_item(
+    ui: &mut Ui,
+    value: bool,
+    label: &str,
+    width: f32,
+    height: f32,
+    colors: Palette,
+) -> Response {
+    let enabled = ui.is_enabled();
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width.max(0.0), height), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, value, label));
+    let left = rect.left() + 2.0;
+    let text_width = (rect.width() - 40.0).max(0.0);
+    let mut text = egui::text::LayoutJob::simple(
+        label.to_owned(),
         FontId::proportional(13.0),
+        colors.text,
+        text_width,
+    );
+    text.wrap.max_rows = 1;
+    text.wrap.break_anywhere = true;
+    let galley = ui.painter().layout_job(text);
+    ui.painter().galley(
+        Pos2::new(left, rect.center().y - galley.size().y * 0.5),
+        galley,
         colors.text,
     );
     let track = Rect::from_center_size(
         rect.right_center() - Vec2::new(15.0, 0.0),
         Vec2::new(30.0, 18.0),
     );
-    let amount = ui.ctx().animate_bool_with_time(response.id, *value, 0.14);
+    let amount = ui.ctx().animate_bool_with_time(response.id, value, 0.14);
+    let hover_amount = if enabled { hover(ui, &response) } else { 0.0 };
     let fill = colors
         .line
         .lerp_to_gamma(colors.accent, amount)
-        .lerp_to_gamma(colors.overlay, 0.08 * hover(ui, &response));
+        .lerp_to_gamma(colors.overlay, 0.08 * hover_amount);
     ui.painter().rect_filled(track, 9, fill);
-    if response.has_focus() {
+    if enabled && response.has_focus() {
         ui.painter().rect_stroke(
             track.expand(2.0),
             11,
@@ -511,8 +634,26 @@ pub fn toggle_row(
         Color32::from_black_alpha(26),
     );
     ui.painter().circle_filled(center, 6.8, Color32::WHITE);
-    response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    rect
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub fn toggle_row(
+    ui: &mut Ui,
+    value: &mut bool,
+    label: &str,
+    height: f32,
+    colors: Palette,
+) -> Rect {
+    let mut response = toggle_item(ui, *value, label, ui.available_width(), height, colors);
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.rect
 }
 
 pub fn swatch(ui: &mut Ui, label: &str, color: Color32, colors: Palette) -> Response {

@@ -74,6 +74,11 @@ pub struct ProviderConfig {
     pub healthcheck: HealthCheckOption,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemProxyTarget {
+    pub server: String,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Config {
@@ -81,6 +86,16 @@ pub struct Config {
     external_controller_tls: Option<String>,
     secret: Option<String>,
     log_level: Option<String>,
+    #[serde(deserialize_with = "loose_opt_u16")]
+    mixed_port: Option<u16>,
+    #[serde(deserialize_with = "loose_opt_u16")]
+    port: Option<u16>,
+    #[serde(deserialize_with = "loose_opt_u16")]
+    socks_port: Option<u16>,
+    #[serde(deserialize_with = "loose_bool")]
+    allow_lan: bool,
+    bind_address: Option<String>,
+    tun: Option<Value>,
     #[serde(deserialize_with = "loose_bool")]
     pub geodata_mode: bool,
     pub geox_url: GeoUrls,
@@ -166,6 +181,16 @@ fn loose_u64(value: &Value) -> Option<u64> {
     value
         .as_u64()
         .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+fn loose_opt_u16<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(loose_u64(&value)
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|&port| port > 0))
 }
 
 fn loose_text(value: &Value) -> Option<String> {
@@ -295,6 +320,7 @@ impl Config {
                 .is_some_and(|mapping| mapping.contains_key("<<"))
         };
         if has_merge(&document)
+            || document.get("tun").is_some_and(has_merge)
             || (cfg!(windows) && document.get("profile").is_some_and(has_merge))
             || document
                 .get("proxy-groups")
@@ -317,6 +343,38 @@ impl Config {
             serde_yaml_ng::from_slice::<Option<Self>>(bytes)
                 .map(Option::unwrap_or_default)
                 .map_err(parse_error)
+        }
+    }
+
+    pub fn system_proxy_target(&self) -> Option<SystemProxyTarget> {
+        let host = self.proxy_host();
+        if let Some(port) = self.mixed_port.or(self.port) {
+            return Some(SystemProxyTarget {
+                server: format!("{host}:{port}"),
+            });
+        }
+        self.socks_port.map(|port| SystemProxyTarget {
+            server: format!("socks={host}:{port}"),
+        })
+    }
+
+    pub fn has_tun_settings(&self) -> bool {
+        self.tun
+            .as_ref()
+            .and_then(Value::as_mapping)
+            .is_some_and(|mapping| mapping.keys().any(|key| key.as_str() != Some("enable")))
+    }
+
+    fn proxy_host(&self) -> String {
+        if !self.allow_lan {
+            return "127.0.0.1".to_owned();
+        }
+        let address = self.bind_address.as_deref().map(str::trim).unwrap_or("");
+        match address {
+            "" | "*" | "0.0.0.0" => "127.0.0.1".to_owned(),
+            "::" | "[::]" => "[::1]".to_owned(),
+            host if host.contains(':') && !host.starts_with('[') => format!("[{host}]"),
+            host => host.to_owned(),
         }
     }
 
@@ -422,4 +480,83 @@ fn controller_address(scheme: &str, address: &str) -> Result<(Url, String), Stri
     }
     let url = Url::parse(&format!("{scheme}://{host}:{port}/")).map_err(|_| invalid())?;
     Ok((url, format!("{listener}:{port}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_proxy_target_priority() {
+        let config = Config::parse(b"mixed-port: 7890\nport: 7891\nsocks-port: 7892\n").unwrap();
+        assert_eq!(
+            config.system_proxy_target(),
+            Some(SystemProxyTarget {
+                server: "127.0.0.1:7890".to_owned()
+            })
+        );
+
+        let config = Config::parse(b"mixed-port: 0\nport: 7891\nsocks-port: 7892\n").unwrap();
+        assert_eq!(
+            config.system_proxy_target(),
+            Some(SystemProxyTarget {
+                server: "127.0.0.1:7891".to_owned()
+            })
+        );
+
+        let config = Config::parse(b"socks-port: \"7892\"\n").unwrap();
+        assert_eq!(
+            config.system_proxy_target(),
+            Some(SystemProxyTarget {
+                server: "socks=127.0.0.1:7892".to_owned()
+            })
+        );
+
+        let config = Config::parse(b"mode: rule\n").unwrap();
+        assert_eq!(config.system_proxy_target(), None);
+    }
+
+    #[test]
+    fn system_proxy_host_respects_allow_lan_and_bind_address() {
+        let config =
+            Config::parse(b"mixed-port: 7890\nallow-lan: false\nbind-address: 192.168.1.9\n")
+                .unwrap();
+        assert_eq!(
+            config.system_proxy_target(),
+            Some(SystemProxyTarget {
+                server: "127.0.0.1:7890".to_owned()
+            })
+        );
+
+        let config =
+            Config::parse(b"mixed-port: 7890\nallow-lan: true\nbind-address: 192.168.1.9\n")
+                .unwrap();
+        assert_eq!(
+            config.system_proxy_target(),
+            Some(SystemProxyTarget {
+                server: "192.168.1.9:7890".to_owned()
+            })
+        );
+
+        let config =
+            Config::parse(b"mixed-port: 7890\nallow-lan: true\nbind-address: \"*\"\n").unwrap();
+        assert_eq!(
+            config.system_proxy_target(),
+            Some(SystemProxyTarget {
+                server: "127.0.0.1:7890".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn tun_settings_detection() {
+        let empty = Config::parse(b"mode: rule\n").unwrap();
+        assert!(!empty.has_tun_settings());
+
+        let enable_only = Config::parse(b"tun:\n  enable: false\n").unwrap();
+        assert!(!enable_only.has_tun_settings());
+
+        let custom = Config::parse(b"tun:\n  enable: false\n  stack: system\n").unwrap();
+        assert!(custom.has_tun_settings());
+    }
 }

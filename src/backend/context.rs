@@ -25,9 +25,11 @@ pub(crate) struct Context {
 }
 
 impl Context {
-    pub fn new(proxy: GithubProxy, healthcheck_on_start: bool) -> Self {
+    pub fn new(proxy: GithubProxy, healthcheck_on_start: bool, system_proxy: bool) -> Self {
+        let mut state = BackendState::default();
+        state.system_proxy.desired = system_proxy;
         Self {
-            state: Arc::new(RwLock::new(BackendState::default())),
+            state: Arc::new(RwLock::new(state)),
             notices: Arc::new(Mutex::new(VecDeque::new())),
             repaint: Arc::new(Mutex::new(None)),
             github_proxy: Arc::new(AtomicU8::new(proxy.code())),

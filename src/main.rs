@@ -30,6 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         paths,
         saved.github_proxy,
         saved.healthcheck_on_start,
+        saved.system_proxy,
     )?);
     let client = frontend::LocalBackend::new(backend);
     #[cfg(windows)]

@@ -20,6 +20,7 @@ use super::{
 };
 
 const ROW_HEIGHT: f32 = 40.0;
+const MODE_BUTTON_HEIGHT: f32 = ROW_HEIGHT * 2.0;
 const SELECT_WIDTH: f32 = 180.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -75,7 +76,7 @@ impl Section {
             ],
             Self::Appearance => &[Entry::Theme, Entry::Accent, Entry::Zoom],
             Self::Window => &[Entry::RememberSize, Entry::SystemFrame],
-            Self::Core => &[Entry::Core],
+            Self::Core => &[Entry::Core, Entry::SystemProxy, Entry::TunMode],
             Self::Files => &[Entry::Config, Entry::ConfigDirectory, Entry::WorkDirectory],
         }
     }
@@ -96,6 +97,8 @@ enum Entry {
     RememberSize,
     SystemFrame,
     Core,
+    SystemProxy,
+    TunMode,
     Config,
     ConfigDirectory,
     WorkDirectory,
@@ -117,6 +120,8 @@ impl Entry {
             Self::RememberSize => i18n::get("bclash.options.entry.remember_size"),
             Self::SystemFrame => i18n::get("bclash.options.entry.system_frame"),
             Self::Core => i18n::get("bclash.options.entry.core"),
+            Self::SystemProxy => i18n::get("bclash.options.entry.system_proxy"),
+            Self::TunMode => i18n::get("bclash.options.entry.tun"),
             Self::Config => i18n::get("bclash.options.entry.config"),
             Self::ConfigDirectory => i18n::get("bclash.options.entry.config_dir"),
             Self::WorkDirectory => i18n::get("bclash.options.entry.work_dir"),
@@ -140,6 +145,8 @@ impl Entry {
             Self::Core => {
                 "重启 启动 停止 重试 取消 版本 加载配置 控制器 下载 更新 内核 github geo geosite geoip asn mmdb 补齐 额外 文件"
             }
+            Self::SystemProxy => "系统代理 代理 开关 proxy http socks wininet",
+            Self::TunMode => "tun 虚拟网卡 接管 全局 流量 管理员",
             Self::Config => "config.yaml yaml 编辑",
             Self::ConfigDirectory => "配置文件夹 打开",
             Self::WorkDirectory => "工作文件夹 打开",
@@ -259,6 +266,16 @@ impl Options {
                 if *section == Section::Core {
                     let rect = core_card(ui, colors, data, backend, error);
                     highlight(ui, colors, reveal, Entry::Core, rect);
+                    ui.add_space(8.0);
+                    let (proxy_rect, tun_rect) = proxy_mode_card(ui, colors, data, backend, error);
+                    highlight(ui, colors, reveal, Entry::SystemProxy, proxy_rect);
+                    highlight(ui, colors, reveal, Entry::TunMode, tun_rect);
+                    if let Some(error) = &data.system_proxy.error {
+                        ui.label(RichText::new(error).size(12.0).color(colors.red));
+                    }
+                    if let Some(error) = &data.tun_error {
+                        ui.label(RichText::new(error).size(12.0).color(colors.red));
+                    }
                     ui.add_space(8.0);
                     colors
                         .card(0)
@@ -573,7 +590,7 @@ fn render_row(
                 }
             })
         }
-        Entry::Core => unreachable!(),
+        Entry::Core | Entry::SystemProxy | Entry::TunMode => unreachable!(),
     }
 }
 
@@ -628,6 +645,115 @@ fn theme_picker(ui: &mut Ui, colors: Palette, settings: &mut Settings) {
             }
         },
     );
+}
+
+fn proxy_mode_card(
+    ui: &mut Ui,
+    colors: Palette,
+    data: &BackendState,
+    backend: &dyn BackendClient,
+    error: &mut Option<String>,
+) -> (Rect, Rect) {
+    let running = matches!(data.core, CoreStatus::Running);
+    let busy = data.system_proxy.changing || data.tun_changing;
+    let proxy_enabled = running && desktop::SUPPORTED && !busy;
+    let tun_ready = data.tun_enabled.value.is_some() && data.tun_enabled.error.is_none();
+    let tun_enabled = running && tun_ready && !busy;
+    let proxy_active = running && data.system_proxy.active;
+    let tun_active = running && data.tun_enabled.value.unwrap_or(false);
+
+    let proxy_subtitle = if data.system_proxy.changing {
+        i18n::get("bclash.core.proxy_switching")
+    } else if proxy_active {
+        data.system_proxy
+            .address
+            .as_deref()
+            .unwrap_or(i18n::get("bclash.core.proxy_on"))
+    } else {
+        i18n::get("bclash.core.proxy_off")
+    };
+    let tun_subtitle = if data.tun_changing {
+        i18n::get("bclash.core.proxy_switching")
+    } else if tun_active {
+        i18n::get("bclash.core.proxy_on")
+    } else {
+        i18n::get("bclash.core.proxy_off")
+    };
+
+    let gap = 8.0;
+    let width = ((ui.available_width() - gap) * 0.5).max(0.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+
+        let proxy_response = ui
+            .add_enabled_ui(proxy_enabled, |ui| {
+                widgets::mode_button(
+                    ui,
+                    proxy_active,
+                    i18n::get("bclash.core.system_proxy"),
+                    proxy_subtitle,
+                    width,
+                    MODE_BUTTON_HEIGHT,
+                    colors,
+                )
+            })
+            .inner;
+        let proxy_rect = proxy_response.rect;
+        if !proxy_enabled {
+            let hint = if !desktop::SUPPORTED {
+                i18n::get("bclash.core.system_proxy_windows_only")
+            } else if busy {
+                i18n::get("bclash.core.system_proxy_switching")
+            } else {
+                i18n::get("bclash.core.proxy_wait_core")
+            };
+            proxy_response.on_disabled_hover_text(hint);
+        } else {
+            let clicked = proxy_response.clicked();
+            if proxy_active && let Some(address) = &data.system_proxy.address {
+                proxy_response
+                    .on_hover_text(i18n::format("bclash.core.system_proxy_active", &[address]));
+            }
+            if clicked {
+                *error = (!backend.send(Command::SetSystemProxy(!proxy_active)))
+                    .then(|| i18n::get("bclash.core.busy").to_owned());
+            }
+        }
+
+        let tun_response = ui
+            .add_enabled_ui(tun_enabled, |ui| {
+                widgets::mode_button(
+                    ui,
+                    tun_active,
+                    i18n::get("bclash.core.tun"),
+                    tun_subtitle,
+                    width,
+                    MODE_BUTTON_HEIGHT,
+                    colors,
+                )
+            })
+            .inner;
+        let tun_rect = tun_response.rect;
+        if !tun_enabled {
+            let hint = if busy {
+                i18n::get("bclash.core.tun_switching")
+            } else if running {
+                data.tun_enabled
+                    .error
+                    .as_deref()
+                    .unwrap_or(i18n::get("bclash.core.proxy_wait_core"))
+            } else {
+                i18n::get("bclash.core.proxy_wait_core")
+            };
+            tun_response.on_disabled_hover_text(hint);
+        } else if tun_response.clicked() {
+            *error = (!backend.send(Command::SetTun(!tun_active)))
+                .then(|| i18n::get("bclash.core.busy").to_owned());
+        }
+
+        (proxy_rect, tun_rect)
+    })
+    .inner
 }
 
 fn core_card(
