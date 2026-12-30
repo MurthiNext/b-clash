@@ -7,7 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::config::SystemProxyTarget;
-use crate::i18n;
+use crate::t;
 
 #[cfg(windows)]
 const DEFAULT_BYPASS: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
@@ -65,31 +65,26 @@ impl SystemProxyManager {
 
     pub fn enable(&mut self, target: &SystemProxyTarget) -> Result<String, String> {
         if !platform::SUPPORTED {
-            return Err(i18n::get("bclash.core.system_proxy_windows_only").to_owned());
+            return Err(t!("bclash.core.system_proxy_windows_only").to_owned());
         }
         let created_backup = self.backup.is_none();
         let original = match &self.backup {
             Some(existing) => existing.original.clone(),
-            None => platform::query().map_err(|error| {
-                i18n::format("bclash.core.system_proxy_read_failed", &[&error.kind()])
-            })?,
+            None => platform::query()
+                .map_err(|error| t!("bclash.core.system_proxy_failed", error.kind()))?,
         };
         let record = BackupRecord {
             original,
             applied_server: target.server.clone(),
         };
-        write_backup(&self.backup_path, &record).map_err(|error| {
-            i18n::format("bclash.core.system_proxy_backup_failed", &[&error.kind()])
-        })?;
+        write_backup(&self.backup_path, &record)
+            .map_err(|error| t!("bclash.error.write", "system-proxy.json", error.kind()))?;
         let desired = platform::managed_snapshot(&target.server);
         if let Err(error) = platform::apply(&desired) {
             if created_backup {
                 remove_backup(&self.backup_path);
             }
-            return Err(i18n::format(
-                "bclash.core.system_proxy_apply_failed",
-                &[&error.kind()],
-            ));
+            return Err(t!("bclash.core.system_proxy_failed", error.kind()));
         }
         self.backup = Some(record);
         self.active = true;
@@ -104,10 +99,7 @@ impl SystemProxyManager {
         };
         if let Err(error) = platform::apply(&record.original) {
             self.backup = Some(record);
-            return Err(i18n::format(
-                "bclash.core.system_proxy_restore_failed",
-                &[&error.kind()],
-            ));
+            return Err(t!("bclash.core.system_proxy_failed", error.kind()));
         }
         self.active = false;
         remove_backup(&self.backup_path);

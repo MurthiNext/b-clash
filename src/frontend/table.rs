@@ -6,7 +6,6 @@ use eframe::egui::{
 use egui_extras::{Column, TableBody, TableBuilder, TableRow};
 
 use super::theme::Palette;
-use crate::i18n;
 
 const MIN_WIDTH: u32 = 40;
 const MAX_WIDTH: u32 = 4096;
@@ -78,7 +77,7 @@ pub(super) fn show(
                 .header(HEADER_HEIGHT, |mut row| {
                     for column in columns {
                         row.col(|ui| {
-                            let text = i18n::get(column.label);
+                            let text = column.label;
                             label(
                                 ui,
                                 RichText::new(text)

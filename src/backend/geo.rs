@@ -11,7 +11,7 @@ use tempfile::NamedTempFile;
 use super::{Context, config::Config, net};
 use crate::{
     domain::{CoreStatus, GeoConfig, GeoFile, GeoFileStatus, GeoResources},
-    i18n,
+    t,
 };
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -43,7 +43,7 @@ pub fn resources(work: &Path, config: GeoConfig) -> GeoResources {
                 }
             })
         })
-        .map_err(|error| i18n::format("bclash.resources.geo_read_error", &[&error.kind()]));
+        .map_err(|error| t!("bclash.error.read", "GEO", error.kind()));
     GeoResources { config, files }
 }
 
@@ -67,7 +67,7 @@ pub async fn complete(
         .timeout(Duration::from_secs(180))
         .redirect(Policy::limited(8))
         .build()
-        .map_err(|_| i18n::get("bclash.error.extras_connect").to_owned())?;
+        .map_err(|_| t!("bclash.error.network_connect", "GEO"))?;
 
     let count = files.len();
     let mut downloaded = Vec::with_capacity(count);
@@ -149,36 +149,35 @@ fn database_paths(work: &Path, geodata_mode: bool) -> io::Result<[PathBuf; 3]> {
 
 impl Database {
     async fn fetch(&self, client: &Client, progress: impl Fn(u64, u64)) -> Result<(), String> {
-        let url = Url::parse(&self.url)
-            .map_err(|_| i18n::format("bclash.geo.invalid_url", &[&self.label]))?;
+        let url = Url::parse(&self.url).map_err(|_| t!("bclash.error.invalid_url", self.label))?;
         if !matches!(url.scheme(), "http" | "https") {
-            return Err(i18n::format("bclash.geo.scheme", &[&self.label]));
+            return Err(t!("bclash.error.invalid_url", self.label));
         }
         let mut response = client.get(url).send().await.map_err(|error| {
             if error.is_timeout() {
-                i18n::format("bclash.geo.timeout", &[&self.label])
+                t!("bclash.error.network_timeout", self.label)
             } else {
-                i18n::format("bclash.geo.connect", &[&self.label])
+                t!("bclash.error.network_connect", self.label)
             }
         })?;
         if !response.status().is_success() {
-            return Err(i18n::format(
-                "bclash.geo.http",
-                &[&self.label, &response.status().as_u16()],
+            return Err(t!(
+                "bclash.error.network_http",
+                self.label,
+                response.status().as_u16()
             ));
         }
         const STEP: u64 = 512 * 1024;
         let total = response.content_length().unwrap_or(0);
         if total > MAX_BYTES {
-            return Err(i18n::format("bclash.geo.size", &[&self.label]));
+            return Err(t!("bclash.error.download_invalid", self.label));
         }
         let directory = self
             .path
             .parent()
             .filter(|path| path.is_dir())
-            .ok_or_else(|| i18n::get("bclash.geo.no_directory").to_owned())?;
-        let disk_error =
-            |error: std::io::Error| i18n::format("bclash.error.extras_write", &[&error.kind()]);
+            .ok_or_else(|| t!("bclash.error.write", "GEO", io::ErrorKind::NotFound))?;
+        let disk_error = |error: io::Error| t!("bclash.error.write", "GEO", error.kind());
         let mut staged = NamedTempFile::new_in(directory).map_err(disk_error)?;
 
         let mut reported = u64::MAX;
@@ -199,22 +198,22 @@ impl Database {
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| i18n::format("bclash.geo.interrupted", &[&self.label]))?
+            .map_err(|_| t!("bclash.error.download_interrupted", self.label))?
         {
             received += chunk.len() as u64;
             if received > MAX_BYTES {
-                return Err(i18n::format("bclash.geo.size", &[&self.label]));
+                return Err(t!("bclash.error.download_invalid", self.label));
             }
             staged.write_all(&chunk).map_err(disk_error)?;
             report(received, total);
         }
         if received == 0 {
-            return Err(i18n::format("bclash.geo.empty", &[&self.label]));
+            return Err(t!("bclash.error.download_invalid", self.label));
         }
         staged.as_file().sync_all().map_err(disk_error)?;
-        staged.persist(&self.path).map_err(|error| {
-            i18n::format("bclash.geo.save", &[&self.label, &error.error.kind()])
-        })?;
+        staged
+            .persist(&self.path)
+            .map_err(|error| t!("bclash.error.write", self.label, error.error.kind()))?;
         Ok(())
     }
 }

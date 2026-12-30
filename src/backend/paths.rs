@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use crate::i18n;
+use crate::t;
 
 pub struct Paths {
     pub work: PathBuf,
@@ -33,13 +33,13 @@ impl Paths {
         }
         directory
             .create(&self.work)
-            .map_err(|err| i18n::format("bclash.error.data_dir", &[&err.kind()]))?;
+            .map_err(|err| t!("bclash.error.write", "B Clash", err.kind()))?;
         let lock = File::options()
             .write(true)
             .create(true)
             .truncate(false)
             .open(self.config_dir.join("instance.lock"))
-            .map_err(|err| i18n::format("bclash.error.instance_lock_open", &[&err.kind()]))?;
+            .map_err(|err| t!("bclash.error.instance_lock", err.kind()))?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             match lock.try_lock() {
@@ -50,10 +50,10 @@ impl Paths {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 Err(std::fs::TryLockError::WouldBlock) => {
-                    return Err(i18n::get("bclash.error.instance_in_use").into());
+                    return Err(t!("bclash.error.instance_in_use").into());
                 }
                 Err(std::fs::TryLockError::Error(error)) => {
-                    return Err(i18n::format("bclash.error.instance_lock", &[&error.kind()]));
+                    return Err(t!("bclash.error.instance_lock", error.kind()));
                 }
             }
         }

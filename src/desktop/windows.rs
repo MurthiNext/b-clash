@@ -49,8 +49,6 @@ pub use {
     window_process::{WINDOW_CHILD_ARG, WindowHost, run_tray, run_window_child},
 };
 
-use crate::i18n;
-
 fn window_handle(window: &impl HasWindowHandle) -> Option<HWND> {
     let RawWindowHandle::Win32(window) = window.window_handle().ok()?.as_raw() else {
         return None;
@@ -104,7 +102,7 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
     if command.len() > 260 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            i18n::get("bclash.desktop.autostart_too_long"),
+            "Autostart command path too long",
         ));
     }
     let mut key = ptr::null_mut();

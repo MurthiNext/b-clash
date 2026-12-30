@@ -11,7 +11,7 @@ use serde_yaml_ng::Value;
 
 use crate::{
     domain::{ConfiguredGroup, LogLevel, normalize_expected_status},
-    i18n,
+    t,
 };
 
 #[derive(Clone)]
@@ -38,7 +38,7 @@ impl LocalController {
             None => {
                 let mut secret = [0_u8; 32];
                 getrandom::fill(&mut secret)
-                    .map_err(|_| io::Error::other(i18n::get("bclash.error.secret_generate")))?;
+                    .map_err(|_| io::Error::other("Failed to generate controller secret"))?;
                 secret.iter().map(|byte| format!("{byte:02x}")).collect()
             }
         };
@@ -297,21 +297,19 @@ impl Config {
     }
 
     pub fn read_with_source(path: &Path) -> Result<(Self, Vec<u8>), String> {
-        let bytes = fs::read(path).map_err(|err| match err.kind() {
-            io::ErrorKind::NotFound => i18n::get("bclash.error.config_not_found").to_owned(),
-            io::ErrorKind::PermissionDenied => {
-                i18n::get("bclash.error.config_permission").to_owned()
-            }
-            _ => i18n::format("bclash.error.config_read", &[&err.kind()]),
-        })?;
+        let bytes =
+            fs::read(path).map_err(|err| t!("bclash.error.read", "config.yaml", err.kind()))?;
         let config = Self::parse(&bytes)?;
         Ok((config, bytes))
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, String> {
         let parse_error = |err: serde_yaml_ng::Error| match err.location() {
-            Some(at) => i18n::format("bclash.error.yaml", &[&at.line(), &at.column()]),
-            None => i18n::get("bclash.error.yaml_controller").to_owned(),
+            Some(at) => t!(
+                "bclash.error.parse",
+                format!("config.yaml [{}:{}]", at.line(), at.column())
+            ),
+            None => t!("bclash.error.parse", "config.yaml"),
         };
         let mut document: Value = serde_yaml_ng::from_slice(bytes).map_err(parse_error)?;
         let has_merge = |value: &Value| {
@@ -408,7 +406,7 @@ impl Config {
             Some(endpoint) => (endpoint, None),
             None => {
                 let local = LocalController::new(secret.take())
-                    .map_err(|err| i18n::format("bclash.error.local_controller", &[&err.kind()]))?;
+                    .map_err(|err| t!("bclash.error.controller_listen", "127.0.0.1", err.kind()))?;
                 let (url, listener) = controller_address("http", &local.address)?;
                 listeners.push(listener);
                 (url, Some(local))
@@ -421,7 +419,7 @@ impl Config {
             .or(secret.as_deref())
             .map(|secret| {
                 let mut value = HeaderValue::from_str(&format!("Bearer {secret}"))
-                    .map_err(|_| i18n::get("bclash.error.secret_chars").to_owned())?;
+                    .map_err(|_| t!("bclash.error.secret_chars").to_owned())?;
                 value.set_sensitive(true);
                 Ok::<_, String>(value)
             })
@@ -444,16 +442,11 @@ impl Controller {
         for listener in &self.listeners {
             let addresses = listener
                 .to_socket_addrs()
-                .map_err(|_| i18n::format("bclash.error.controller_resolve", &[listener]))?;
+                .map_err(|err| t!("bclash.error.controller_listen", listener, err.kind()))?;
             for address in addresses {
                 let probe = TcpListener::bind(address).map_err(|err| match err.kind() {
-                    io::ErrorKind::AddrInUse => {
-                        i18n::format("bclash.error.controller_in_use", &[&address])
-                    }
-                    io::ErrorKind::AddrNotAvailable => {
-                        i18n::format("bclash.error.controller_unavailable", &[&address])
-                    }
-                    _ => i18n::format("bclash.error.controller_listen", &[&address, &err.kind()]),
+                    io::ErrorKind::AddrInUse => t!("bclash.error.controller_in_use", address),
+                    _ => t!("bclash.error.controller_listen", address, err.kind()),
                 })?;
                 probes.push(probe);
             }
@@ -463,7 +456,7 @@ impl Controller {
 }
 
 fn controller_address(scheme: &str, address: &str) -> Result<(Url, String), String> {
-    let invalid = || i18n::get("bclash.error.controller_format").to_owned();
+    let invalid = || t!("bclash.error.controller_format").to_owned();
     let (host, port) = address.rsplit_once(':').ok_or_else(invalid)?;
     let port = port
         .parse::<u16>()

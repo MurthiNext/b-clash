@@ -9,7 +9,7 @@ use super::{
     PAGE_MARGIN_BOTTOM,
     theme::{CONTROL_RADIUS, ICON_FONT, Palette},
 };
-use crate::{domain::TestProgress, i18n};
+use crate::{domain::TestProgress, t};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -227,10 +227,10 @@ pub enum WindowControl {
 
 pub fn window_button(ui: &mut Ui, control: WindowControl, colors: Palette) -> Response {
     let title = match control {
-        WindowControl::Minimize => i18n::get("bclash.window.minimize"),
-        WindowControl::Maximize => i18n::get("bclash.window.maximize"),
-        WindowControl::Restore => i18n::get("bclash.window.restore"),
-        WindowControl::Close => i18n::get("bclash.window.close"),
+        WindowControl::Minimize => t!("bclash.window.minimize"),
+        WindowControl::Maximize => t!("bclash.window.maximize"),
+        WindowControl::Restore => t!("bclash.window.restore"),
+        WindowControl::Close => t!("bclash.window.close"),
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), title));

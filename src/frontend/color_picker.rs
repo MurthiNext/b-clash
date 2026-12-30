@@ -3,7 +3,7 @@ use eframe::egui::{
     StrokeKind, TextEdit, Ui, Vec2,
 };
 
-use crate::{i18n, settings::Accent};
+use crate::{settings::Accent, t};
 
 use super::{
     theme::Palette,
@@ -113,23 +113,20 @@ pub fn accent(ui: &mut Ui, colors: Palette, label: &str, accent: &mut Accent) {
     if color != accent_color(*accent) {
         accent.0 = [color.r(), color.g(), color.b()];
     }
-    let response = response.on_hover_text(i18n::format(
-        "bclash.options.accent_hint",
-        &[&String::from(*accent)],
-    ));
+    let response = response.on_hover_text(t!("bclash.options.accent_hint", String::from(*accent)));
     egui::Popup::context_menu(&response)
         .id(response.id.with("accent-menu"))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .width(120.0)
         .show(|ui| {
-            if ui.button(i18n::get("bclash.options.accent_copy")).clicked() {
+            if ui.button(t!("bclash.options.accent_copy")).clicked() {
                 ui.ctx().copy_text(String::from(*accent));
                 ui.close();
             }
             if ui
                 .add_enabled(
                     *accent != Accent::default(),
-                    egui::Button::new(i18n::get("bclash.options.accent_reset")),
+                    egui::Button::new(t!("bclash.options.accent_reset")),
                 )
                 .clicked()
             {
@@ -353,12 +350,12 @@ fn picker_ui(ui: &mut Ui, colors: Palette, color: &mut Color32, was_open: bool) 
     } else {
         Icon::Copy.paint(ui, copy_rect.center(), 13.0, copy_tint);
     }
-    let copy_response = copy_response.on_hover_text(i18n::get("bclash.options.accent_copy"));
+    let copy_response = copy_response.on_hover_text(t!("bclash.options.accent_copy"));
     copy_response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
             ui.is_enabled(),
-            i18n::get("bclash.options.accent_copy"),
+            t!("bclash.options.accent_copy"),
         )
     });
     if copy_response.clicked() {

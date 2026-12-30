@@ -18,8 +18,8 @@ use tokio::{net::TcpStream, time};
 use super::{Context, Paths, process::Process};
 use crate::{
     domain::{Catalog, IpPurity, NoticeKind, ProxyProviders, TestProgress},
-    i18n,
     settings::IpPuritySite,
+    t,
 };
 
 const IPPURE_URL: &str = "https://my.ippure.com/v1/info";
@@ -40,7 +40,7 @@ pub(super) fn load(paths: &Paths, context: &Context) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => context.notify(
             NoticeKind::Error,
-            i18n::format("bclash.ippuretest.cache_read", &[&error.kind()]),
+            t!("bclash.error.read", CACHE, error.kind()),
         ),
     }
 }
@@ -55,7 +55,7 @@ pub(super) async fn run(
     targets: Vec<(String, Option<String>)>,
 ) -> Result<(), String> {
     if targets.is_empty() {
-        return Err(i18n::get("bclash.ippuretest.no_targets").to_owned());
+        return Err(t!("bclash.ippuretest.no_targets").to_owned());
     }
     let root = paths.work.clone();
     let probe_targets = targets.clone();
@@ -63,13 +63,13 @@ pub(super) async fn run(
         prepare(&root, &config_source, &catalog, &providers, &probe_targets)
     })
     .await
-    .map_err(|error| i18n::format("bclash.ippuretest.prepare", &[&error]))?;
+    .map_err(|error| t!("bclash.ippuretest.kernel_failed", error))?;
     let ProbeConfig {
         work: staging,
         path,
         address,
         password,
-    } = probe.map_err(|error| i18n::format("bclash.ippuretest.prepare", &[&error.kind()]))?;
+    } = probe.map_err(|error| t!("bclash.ippuretest.kernel_failed", error.kind()))?;
     let log = staging.path().join("startup.log");
     let mut process = Process::spawn(
         &paths.binary(),
@@ -81,7 +81,7 @@ pub(super) async fn run(
         false,
     )
     .await
-    .map_err(|error| i18n::format("bclash.ippuretest.prepare", &[&error.kind()]))?;
+    .map_err(|error| t!("bclash.ippuretest.kernel_failed", error.kind()))?;
     let ready = time::timeout(START_TIMEOUT, async {
         while TcpStream::connect(address).await.is_err() {
             time::sleep(Duration::from_millis(80)).await;
@@ -91,8 +91,8 @@ pub(super) async fn run(
         biased;
         status = process.wait() => {
             let reason = match status {
-                Ok(status) => i18n::format("bclash.ippuretest.start_exit", &[&status]),
-                Err(error) => i18n::format("bclash.ippuretest.start_exit", &[&error.kind()]),
+                Ok(status) => t!("bclash.error.mihomo_exited", status),
+                Err(error) => t!("bclash.error.mihomo_exited", error.kind()),
             };
             return Err(startup_error(reason, &log));
         }
@@ -100,10 +100,7 @@ pub(super) async fn run(
     };
     if !ready {
         let _ = process.stop().await;
-        let reason = i18n::format(
-            "bclash.ippuretest.start_timeout",
-            &[&START_TIMEOUT.as_secs()],
-        );
+        let reason = t!("bclash.ippuretest.start_timeout", START_TIMEOUT.as_secs());
         return Err(startup_error(reason, &log));
     }
 
@@ -151,9 +148,9 @@ pub(super) async fn run(
     let count = results.len();
     let message = if total == 1 {
         let (name, result) = results.first_key_value().expect("A result exists");
-        i18n::format("bclash.ippuretest.result", &[&result.score_label(), name])
+        t!("bclash.ippuretest.result", result.score_label(), name)
     } else {
-        i18n::format("bclash.ippuretest.completed", &[&count, &total])
+        t!("bclash.ippuretest.completed", count, total)
     };
     context.update(|state| state.ip_purity.entry(site).or_default().extend(results));
     let results = context.state().ip_purity.clone();
@@ -164,7 +161,7 @@ pub(super) async fn run(
     if let Err(error) = saved {
         context.notify(
             NoticeKind::Error,
-            i18n::format("bclash.ippuretest.cache_write", &[&error.kind()]),
+            t!("bclash.error.write", CACHE, error.kind()),
         );
     }
     context.notify(NoticeKind::Success, message);
@@ -172,7 +169,7 @@ pub(super) async fn run(
 }
 
 fn startup_error(reason: String, log: &Path) -> String {
-    let message = i18n::format("bclash.ippuretest.start", &[&reason]);
+    let message = t!("bclash.ippuretest.kernel_failed", reason);
     match log_tail(log) {
         Some(tail) => format!("{message}\n{tail}"),
         None => message,
@@ -445,16 +442,13 @@ async fn query(
     password: &str,
 ) -> Result<IpPurity, String> {
     let error = |error: reqwest::Error| {
-        i18n::format(
-            "bclash.ippuretest.request",
-            &[
-                &site.label(),
-                &error.status().map_or_else(
-                    || i18n::get("bclash.ippuretest.network").to_owned(),
-                    |status| format!("HTTP {}", status.as_u16()),
-                ),
-            ],
-        )
+        if let Some(status) = error.status() {
+            t!("bclash.error.network_http", site.label(), status.as_u16())
+        } else if error.is_timeout() {
+            t!("bclash.error.network_timeout", site.label())
+        } else {
+            t!("bclash.error.network_connect", site.label())
+        }
     };
     let proxy = HttpProxy::all(proxy)
         .map_err(error)?
@@ -501,7 +495,7 @@ async fn query(
         .map_err(error)?
         .error_for_status()
         .map_err(error)?;
-    let decode = || i18n::format("bclash.ippuretest.decode", &[&site.label()]);
+    let decode = || t!("bclash.error.invalid_response", site.label());
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(error)? {
         if body.len() + chunk.len() > MAX_RESPONSE {
@@ -529,7 +523,7 @@ async fn query(
             let page = std::str::from_utf8(&body).map_err(|_| decode())?;
             match parse_ping0(page) {
                 None if is_ping0_challenge(page) => {
-                    return Err(i18n::get("bclash.ippuretest.ping0_verification").to_owned());
+                    return Err(t!("bclash.ippuretest.ping0_verification").to_owned());
                 }
                 result => result,
             }

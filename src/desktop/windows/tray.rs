@@ -24,7 +24,7 @@ use windows_sys::{
     w,
 };
 
-use crate::i18n;
+use crate::{APP_NAME, t};
 
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SUBCLASS_ID: usize = 1;
@@ -90,11 +90,7 @@ impl Tray {
             },
             ..Default::default()
         };
-        for (slot, ch) in icon
-            .szTip
-            .iter_mut()
-            .zip(i18n::get("bclash.app.name").encode_utf16())
-        {
+        for (slot, ch) in icon.szTip.iter_mut().zip(APP_NAME.encode_utf16()) {
             *slot = ch;
         }
         icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -119,7 +115,7 @@ impl Tray {
         } == 0
         {
             unsafe { DestroyWindow(hwnd) };
-            return Err(io::Error::other(i18n::get("bclash.tray.register_failed")));
+            return Err(io::Error::other("register"));
         }
         unsafe {
             ChangeWindowMessageFilterEx(hwnd, TRAY_MESSAGE, MSGFLT_ALLOW, ptr::null_mut());
@@ -226,7 +222,10 @@ impl State {
     fn add(&self) -> io::Result<()> {
         if !self.registered.get() {
             if unsafe { Shell_NotifyIconW(NIM_ADD, &self.icon) } == 0 {
-                return Err(io::Error::other(i18n::get("bclash.tray.add_failed")));
+                return Err(io::Error::other(t!(
+                    "bclash.desktop.tray_init",
+                    "Shell_NotifyIconW"
+                )));
             }
             self.registered.set(true);
             unsafe { Shell_NotifyIconW(NIM_SETVERSION, &self.icon) };
@@ -335,8 +334,8 @@ fn tray_menu(hwnd: HWND) -> i32 {
     if menu.is_null() {
         return 0;
     }
-    let open = wide(i18n::get("bclash.tray.open"));
-    let exit = wide(i18n::get("bclash.tray.exit"));
+    let open = wide(t!("bclash.tray.open"));
+    let exit = wide(t!("bclash.tray.exit"));
     let mut cursor = POINT::default();
     unsafe {
         AppendMenuW(menu, MF_STRING, 1, open.as_ptr());

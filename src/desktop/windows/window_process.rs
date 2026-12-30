@@ -410,8 +410,7 @@ pub fn run_tray(
     let tray = match Tray::new() {
         Ok(tray) => tray,
         Err(error) => {
-            startup_error
-                .get_or_insert_with(|| crate::i18n::format("bclash.desktop.tray_init", &[&error]));
+            startup_error.get_or_insert_with(|| crate::t!("bclash.desktop.tray_init", error));
             crate::frontend::WindowState::default().show(
                 backend,
                 &mut preferences,
@@ -455,10 +454,7 @@ pub fn run_tray(
             Ok(Some(closed)) => closed,
             Ok(None) => return Ok(()),
             Err(error) if tray.is_enabled() => {
-                startup_error = Some(crate::i18n::format(
-                    "bclash.desktop.window_failed",
-                    &[&error],
-                ));
+                startup_error = Some(crate::t!("bclash.desktop.window_failed", error));
                 waiting = true;
                 continue;
             }

@@ -7,6 +7,8 @@ mod frontend;
 mod i18n;
 mod settings;
 
+pub(crate) const APP_NAME: &str = "B Clash";
+
 use std::{error::Error, sync::Arc};
 
 fn main() -> Result<(), Box<dyn Error>> {

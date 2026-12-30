@@ -15,8 +15,8 @@ use tokio::process::Command as ProcessCommand;
 
 use crate::{
     domain::{CoreStatus, KernelRelease},
-    i18n,
     settings::GithubProxy,
+    t,
 };
 
 use super::{Context, ReleasesRequest, net};
@@ -147,14 +147,14 @@ async fn fetch_releases_page(
     proxy: GithubProxy,
 ) -> Result<(Vec<KernelRelease>, bool), String> {
     let (platform, format) =
-        platform_spec().ok_or_else(|| i18n::get("bclash.error.release_platform").to_owned())?;
+        platform_spec().ok_or_else(|| t!("bclash.error.release_unavailable").to_owned())?;
     let client = build_client(proxy, Duration::from_secs(20))?;
     let url = format!("{RELEASES_API}?per_page={RELEASES_PER_PAGE}&page={page}");
     let releases: Vec<Release> = response(&client, &url)
         .await?
         .json()
         .await
-        .map_err(|_| i18n::get("bclash.error.release_info").to_owned())?;
+        .map_err(|_| t!("bclash.error.release_unavailable").to_owned())?;
     let has_more = releases.len() >= RELEASES_PER_PAGE;
     let mut items: Vec<KernelRelease> = releases
         .iter()
@@ -211,7 +211,7 @@ async fn populate_commit_hashes(
 
 pub async fn download(binary: &Path, context: &Context) -> Result<String, String> {
     let (platform, format) =
-        platform_spec().ok_or_else(|| i18n::get("bclash.error.release_platform").to_owned())?;
+        platform_spec().ok_or_else(|| t!("bclash.error.release_unavailable").to_owned())?;
     let proxy = context.github_proxy();
     context.update(|data| {
         data.core = CoreStatus::Downloading {
@@ -224,9 +224,9 @@ pub async fn download(binary: &Path, context: &Context) -> Result<String, String
         .await?
         .json()
         .await
-        .map_err(|_| i18n::get("bclash.error.release_info").to_owned())?;
+        .map_err(|_| t!("bclash.error.release_unavailable").to_owned())?;
     let parsed = parse_release(&release, platform, format)
-        .ok_or_else(|| i18n::get("bclash.error.release_asset").to_owned())?;
+        .ok_or_else(|| t!("bclash.error.release_unavailable").to_owned())?;
     download_with_client(binary, &parsed, &client, proxy, context).await?;
     Ok(parsed.version)
 }
@@ -237,7 +237,7 @@ pub async fn download_release(
     context: &Context,
 ) -> Result<(), String> {
     if !is_safe_segment(&release.tag) || !is_safe_segment(&release.asset_name) {
-        return Err(i18n::get("bclash.error.release_version").to_owned());
+        return Err(t!("bclash.error.release_unavailable").to_owned());
     }
     let proxy = context.github_proxy();
     context.update(|data| {
@@ -260,15 +260,15 @@ async fn download_with_client(
     if let Ok(info) = binary.metadata()
         && !info.is_file()
     {
-        return Err(i18n::get("bclash.error.kernel_path_occupied").to_owned());
+        return Err(t!("bclash.error.kernel_path_occupied").to_owned());
     }
     let parent = binary.parent().expect("Kernel has a parent directory");
-    let disk_error = |err: io::Error| i18n::format("bclash.error.kernel_dir_write", &[&err.kind()]);
+    let disk_error = |err: io::Error| t!("bclash.error.write", "bin", err.kind());
     std::fs::create_dir_all(parent).map_err(disk_error)?;
 
     let total = release.asset_size;
     if !(1..=MAX_ARCHIVE_BYTES).contains(&total) {
-        return Err(i18n::get("bclash.error.release_size").to_owned());
+        return Err(t!("bclash.error.download_invalid", "mihomo"));
     }
     let url = net::proxied(
         &format!("{RELEASES}/{}/{}", release.tag, release.asset_name),
@@ -283,11 +283,11 @@ async fn download_with_client(
     while let Some(chunk) = download
         .chunk()
         .await
-        .map_err(|_| i18n::get("bclash.error.download_interrupted").to_owned())?
+        .map_err(|_| t!("bclash.error.download_interrupted", "mihomo"))?
     {
         received += chunk.len() as u64;
         if received > total {
-            return Err(i18n::get("bclash.error.download_oversize").to_owned());
+            return Err(t!("bclash.error.download_invalid", "mihomo"));
         }
         archive.write_all(&chunk).map_err(disk_error)?;
         if let Some(hash) = &mut hash {
@@ -300,17 +300,17 @@ async fn download_with_client(
         }
     }
     if received != total {
-        return Err(i18n::get("bclash.error.download_checksum").to_owned());
+        return Err(t!("bclash.error.download_verify").to_owned());
     }
     if let (Some(expected), Some(hash)) = (release.asset_digest.as_deref(), hash)
         && !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected)
     {
-        return Err(i18n::get("bclash.error.download_checksum").to_owned());
+        return Err(t!("bclash.error.download_verify").to_owned());
     }
     archive.rewind().map_err(disk_error)?;
     let mut candidate = NamedTempFile::new_in(parent).map_err(disk_error)?;
     unpack(archive, candidate.as_file_mut())
-        .map_err(|_| i18n::get("bclash.error.unpack").to_owned())?;
+        .map_err(|_| t!("bclash.error.download_verify").to_owned())?;
     #[cfg(unix)]
     {
         use std::{fs::Permissions, os::unix::fs::PermissionsExt};
@@ -467,7 +467,7 @@ fn build_client(proxy: GithubProxy, timeout: Duration) -> Result<Client, String>
             }
         }))
         .build()
-        .map_err(|_| i18n::get("bclash.error.download_connect").to_owned())
+        .map_err(|_| t!("bclash.error.network_connect", "GitHub"))
 }
 
 fn github_download(url: &Url) -> bool {
@@ -486,17 +486,18 @@ fn github_download(url: &Url) -> bool {
 async fn response(client: &Client, url: &str) -> Result<reqwest::Response, String> {
     let response = client.get(url).send().await.map_err(|error| {
         if error.is_timeout() {
-            i18n::get("bclash.error.github_timeout").to_owned()
+            t!("bclash.error.network_timeout", "GitHub")
         } else {
-            i18n::get("bclash.error.github_connect").to_owned()
+            t!("bclash.error.network_connect", "GitHub")
         }
     })?;
     if response.status().is_success() {
         Ok(response)
     } else {
-        Err(i18n::format(
-            "bclash.error.github_http",
-            &[&response.status().as_u16()],
+        Err(t!(
+            "bclash.error.network_http",
+            "GitHub",
+            response.status().as_u16()
         ))
     }
 }

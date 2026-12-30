@@ -5,6 +5,9 @@
 需要 Rust 1.92 或更新版本：
 
 ```sh
+cargo release # use upx -9
+```
+```sh
 cargo build --release --locked
 ```
 

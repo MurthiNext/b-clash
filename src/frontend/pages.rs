@@ -11,7 +11,7 @@ use crate::{
         BackendState, Connection, Feed, LOG_LIMIT, LogLevel, Rules, TRAFFIC_SAMPLES, Traffic,
         TrafficTotals, Usage,
     },
-    i18n,
+    t,
 };
 
 use super::{
@@ -54,7 +54,7 @@ impl Pages {
             waiting(
                 ui,
                 colors,
-                i18n::get("bclash.rules.loading"),
+                t!("bclash.common.loading"),
                 feed.error.is_some(),
             );
             return;
@@ -68,19 +68,19 @@ impl Pages {
             .collect();
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = widgets::CONTROL_HEIGHT;
-            ui.label(i18n::format("bclash.rules.count", &[&rules.rules.len()]));
+            ui.label(t!("bclash.rules.count", rules.rules.len()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 widgets::search(
                     ui,
                     colors,
                     &mut self.rule_search,
-                    i18n::get("bclash.rules.search"),
+                    t!("bclash.rules.search"),
                     widgets::SEARCH_WIDTH,
                 );
             });
         });
         if shown.is_empty() {
-            empty(ui, colors, i18n::get("bclash.rules.no_matches"));
+            empty(ui, colors, t!("bclash.common.no_matches"));
             return;
         }
         colors.card(10).show(ui, |ui| {
@@ -90,11 +90,11 @@ impl Pages {
                 "rules-v2",
                 widths,
                 &[
-                    TableColumn::new("bclash.column.index", 48),
-                    TableColumn::new("bclash.column.type", 112),
-                    TableColumn::new("bclash.column.match", 136).fill(),
-                    TableColumn::new("bclash.column.policy", policy),
-                    TableColumn::new("bclash.column.hits", 64),
+                    TableColumn::new(t!("bclash.column.index"), 48),
+                    TableColumn::new(t!("bclash.column.type"), 112),
+                    TableColumn::new(t!("bclash.column.match"), 136).fill(),
+                    TableColumn::new(t!("bclash.column.policy"), policy),
+                    TableColumn::new(t!("bclash.column.hits"), 64),
                 ],
                 colors,
                 Sense::hover(),
@@ -112,7 +112,7 @@ impl Pages {
                         cell(&mut row, &rule.proxy, tint);
                         let hits = rule.extra.as_ref().map_or("—".into(), |info| {
                             if info.disabled {
-                                i18n::get("bclash.rules.disabled").to_owned()
+                                t!("bclash.rules.disabled").to_owned()
                             } else {
                                 info.hit_count.to_string()
                             }
@@ -133,7 +133,7 @@ impl Pages {
         backend: &dyn BackendClient,
     ) {
         let Some(kernel_level) = data.log_level else {
-            empty(ui, colors, i18n::get("bclash.logs.silent"));
+            empty(ui, colors, t!("bclash.logs.silent"));
             return;
         };
         let log_filter = *self
@@ -143,7 +143,7 @@ impl Pages {
         let failed = data.logs.error.is_some();
         feed_error(ui, colors, &data.logs);
         let Some(logs) = &data.logs.value else {
-            waiting(ui, colors, i18n::get("bclash.logs.loading"), failed);
+            waiting(ui, colors, t!("bclash.common.loading"), failed);
             return;
         };
         ui.horizontal(|ui| {
@@ -154,10 +154,7 @@ impl Pages {
                 }
             });
             if ui
-                .add_enabled(
-                    !logs.is_empty(),
-                    Button::new(i18n::get("bclash.logs.clear")),
-                )
+                .add_enabled(!logs.is_empty(), Button::new(t!("bclash.logs.clear")))
                 .clicked()
             {
                 backend.send(Command::ClearLogs);
@@ -167,7 +164,7 @@ impl Pages {
                     ui,
                     colors,
                     &mut self.log_search,
-                    i18n::get("bclash.logs.search"),
+                    t!("bclash.logs.search"),
                     widgets::SEARCH_WIDTH,
                 );
             });
@@ -182,7 +179,7 @@ impl Pages {
             .collect();
         widgets::caption(
             ui,
-            &i18n::format("bclash.logs.summary", &[&shown.len(), &LOG_LIMIT]),
+            &t!("bclash.logs.summary", shown.len(), LOG_LIMIT),
             colors,
         );
         if shown.is_empty() {
@@ -190,9 +187,9 @@ impl Pages {
                 ui,
                 colors,
                 if logs.is_empty() {
-                    i18n::get("bclash.logs.waiting")
+                    t!("bclash.logs.waiting")
                 } else {
-                    i18n::get("bclash.logs.no_matches")
+                    t!("bclash.common.no_matches")
                 },
             );
             return;
@@ -203,9 +200,9 @@ impl Pages {
                 "logs",
                 widths,
                 &[
-                    TableColumn::new("bclash.column.time", 72),
-                    TableColumn::new("bclash.column.level", 72),
-                    TableColumn::new("bclash.column.content", 200),
+                    TableColumn::new(t!("bclash.column.time"), 72),
+                    TableColumn::new(t!("bclash.column.level"), 72),
+                    TableColumn::new(t!("bclash.column.content"), 200),
                 ],
                 colors,
                 Sense::hover(),
@@ -248,7 +245,7 @@ impl Pages {
             metric(
                 &mut uis[0],
                 colors,
-                i18n::get("bclash.connections.download_rate"),
+                t!("bclash.connections.download_rate"),
                 last.map(|s| s.down),
                 last.and_then(|s| s.down_total)
                     .or(totals.map(|s| s.download_total)),
@@ -257,7 +254,7 @@ impl Pages {
             metric(
                 &mut uis[1],
                 colors,
-                i18n::get("bclash.connections.upload_rate"),
+                t!("bclash.connections.upload_rate"),
                 last.map(|s| s.up),
                 last.and_then(|s| s.up_total)
                     .or(totals.map(|s| s.upload_total)),
@@ -265,10 +262,10 @@ impl Pages {
             );
             colors.card(10).show(&mut uis[2], |ui| {
                 ui.set_min_width(ui.available_width());
-                widgets::caption(ui, i18n::get("bclash.connections.active"), colors);
+                widgets::caption(ui, t!("bclash.connections.active"), colors);
                 let active = totals.map_or("—".into(), |data| data.connections.len().to_string());
                 ui.label(theme::digits(active, 24.0, colors.text));
-                widgets::caption(ui, i18n::get("bclash.connections.refresh"), colors);
+                widgets::caption(ui, t!("bclash.connections.refresh"), colors);
             });
         });
         colors
@@ -279,20 +276,20 @@ impl Pages {
             waiting(
                 ui,
                 colors,
-                i18n::get("bclash.connections.loading"),
+                t!("bclash.common.loading"),
                 data.connections.error.is_some(),
             );
             return;
         };
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = widgets::CONTROL_HEIGHT;
-            ui.label(RichText::new(i18n::get("bclash.connections.title")).strong());
+            ui.label(RichText::new(t!("bclash.connections.title")).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 widgets::search(
                     ui,
                     colors,
                     &mut self.connection_search,
-                    i18n::get("bclash.connections.search"),
+                    t!("bclash.connections.search"),
                     widgets::SEARCH_WIDTH,
                 );
             });
@@ -320,9 +317,9 @@ impl Pages {
                 ui,
                 colors,
                 if snapshot.connections.is_empty() {
-                    i18n::get("bclash.connections.no_active")
+                    t!("bclash.connections.no_active")
                 } else {
-                    i18n::get("bclash.connections.no_matches")
+                    t!("bclash.common.no_matches")
                 },
             );
         } else {
@@ -335,11 +332,11 @@ impl Pages {
                     "connections-v2",
                     widths,
                     &[
-                        TableColumn::new("bclash.column.target", 126).fill(),
-                        TableColumn::new("bclash.column.route", route),
-                        TableColumn::new("bclash.column.rule", rule),
-                        TableColumn::new("bclash.column.download", 72),
-                        TableColumn::new("bclash.column.upload", 72),
+                        TableColumn::new(t!("bclash.column.target"), 126).fill(),
+                        TableColumn::new(t!("bclash.column.route"), route),
+                        TableColumn::new(t!("bclash.column.rule"), rule),
+                        TableColumn::new(t!("bclash.column.download"), 72),
+                        TableColumn::new(t!("bclash.column.upload"), 72),
                     ],
                     colors,
                     Sense::click(),
@@ -372,11 +369,11 @@ impl Pages {
                 detail.clone_from(current);
             }
             let status = if data.connections.error.is_some() {
-                i18n::get("bclash.connections.status_unknown")
+                t!("bclash.connections.status_unknown")
             } else if current.is_some() {
-                i18n::get("bclash.connections.active")
+                t!("bclash.connections.active")
             } else {
-                i18n::get("bclash.connections.status_closed")
+                t!("bclash.connections.status_closed")
             };
             if !connection_detail(ui.ctx(), colors, detail, status) {
                 self.detail = None;
@@ -399,7 +396,7 @@ impl Pages {
             waiting(
                 ui,
                 colors,
-                i18n::get("bclash.traffic.loading"),
+                t!("bclash.common.loading"),
                 history.error.is_some(),
             );
             return;
@@ -415,17 +412,27 @@ impl Pages {
                     ui,
                     colors,
                     &mut self.traffic_search,
-                    i18n::get("bclash.traffic.search"),
+                    t!("bclash.traffic.search"),
                     widgets::SEARCH_WIDTH,
                 );
             });
         });
 
-        let (entries, unknown) = self.traffic_group.entries(totals);
+        let entries = self.traffic_group.entries(totals);
+        let unknown = t!("bclash.traffic.unknown", self.traffic_group.label());
         let query = self.traffic_search.trim().to_lowercase();
         let mut shown: Vec<_> = entries
             .iter()
-            .map(|(key, entry)| (if key.is_empty() { unknown } else { key }, entry))
+            .map(|(key, entry)| {
+                (
+                    if key.is_empty() {
+                        unknown.as_str()
+                    } else {
+                        key.as_str()
+                    },
+                    entry,
+                )
+            })
             .filter(|(name, _)| matches(&query, &[*name]))
             .collect();
         shown.sort_unstable_by(|(a_name, a), (b_name, b)| {
@@ -436,9 +443,9 @@ impl Pages {
                 ui,
                 colors,
                 if entries.is_empty() {
-                    i18n::get("bclash.traffic.no_records")
+                    t!("bclash.traffic.no_records")
                 } else {
-                    i18n::get("bclash.traffic.no_matches")
+                    t!("bclash.common.no_matches")
                 },
             );
             return;
@@ -451,11 +458,11 @@ impl Pages {
                     "traffic-history",
                     widths,
                     &[
-                        TableColumn::new("bclash.column.name", 136).fill(),
-                        TableColumn::new("bclash.column.upload", 88),
-                        TableColumn::new("bclash.column.download", 88),
-                        TableColumn::new("bclash.column.connections", 64),
-                        TableColumn::new("bclash.column.traffic", 88),
+                        TableColumn::new(t!("bclash.column.name"), 136).fill(),
+                        TableColumn::new(t!("bclash.column.upload"), 88),
+                        TableColumn::new(t!("bclash.column.download"), 88),
+                        TableColumn::new(t!("bclash.page.connections"), 64),
+                        TableColumn::new(t!("bclash.column.traffic"), 88),
                     ],
                     colors,
                     Sense::hover(),
@@ -489,23 +496,17 @@ impl TrafficGroup {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Processes => i18n::get("bclash.traffic.processes"),
-            Self::Hosts => i18n::get("bclash.traffic.hosts"),
-            Self::Outbounds => i18n::get("bclash.traffic.outbounds"),
+            Self::Processes => t!("bclash.traffic.processes"),
+            Self::Hosts => t!("bclash.traffic.hosts"),
+            Self::Outbounds => t!("bclash.traffic.outbounds"),
         }
     }
 
-    fn entries(self, totals: &TrafficTotals) -> (&BTreeMap<String, Usage>, &'static str) {
+    fn entries(self, totals: &TrafficTotals) -> &BTreeMap<String, Usage> {
         match self {
-            Self::Processes => (
-                &totals.processes,
-                i18n::get("bclash.traffic.unknown_process"),
-            ),
-            Self::Hosts => (&totals.hosts, i18n::get("bclash.traffic.unknown_host")),
-            Self::Outbounds => (
-                &totals.outbounds,
-                i18n::get("bclash.traffic.unknown_outbound"),
-            ),
+            Self::Processes => &totals.processes,
+            Self::Hosts => &totals.hosts,
+            Self::Outbounds => &totals.outbounds,
         }
     }
 }
@@ -535,7 +536,7 @@ fn matches(query: &str, values: &[&str]) -> bool {
 pub(super) fn feed_error<T>(ui: &mut Ui, colors: Palette, feed: &Feed<T>) {
     if let Some(error) = &feed.error {
         if feed.value.is_some() {
-            notice(ui, colors, &i18n::format("bclash.feed.stale", &[error]));
+            notice(ui, colors, &t!("bclash.feed.stale", error));
         } else {
             notice(ui, colors, error);
         }
@@ -576,7 +577,7 @@ fn metric(
         let rate = rate.map_or("—".into(), |rate| format!("{}/s", bytes(rate)));
         ui.label(theme::digits(rate, 24.0, tint));
         let total = total.map_or("—".into(), bytes);
-        widgets::caption(ui, &i18n::format("bclash.common.total", &[&total]), colors);
+        widgets::caption(ui, &t!("bclash.common.total", total), colors);
     });
 }
 
@@ -592,12 +593,12 @@ pub(super) fn bytes(size: u64) -> String {
 
 fn chart(ui: &mut Ui, colors: Palette, history: Option<&VecDeque<Traffic>>) {
     ui.horizontal(|ui| {
-        ui.label(i18n::get("bclash.connections.live_rate"));
-        widgets::caption(ui, i18n::get("bclash.connections.last_minute"), colors);
+        ui.label(t!("bclash.connections.live_rate"));
+        widgets::caption(ui, t!("bclash.connections.last_minute"), colors);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             for (label, tint) in [
-                (i18n::get("bclash.column.upload"), colors.green),
-                (i18n::get("bclash.column.download"), colors.accent_text),
+                (t!("bclash.column.upload"), colors.green),
+                (t!("bclash.column.download"), colors.accent_text),
             ] {
                 ui.label(RichText::new(label).size(11.0).color(colors.muted));
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
@@ -620,7 +621,7 @@ fn chart(ui: &mut Ui, colors: Palette, history: Option<&VecDeque<Traffic>>) {
         painter.text(
             graph.center(),
             egui::Align2::CENTER_CENTER,
-            i18n::get("bclash.connections.waiting_samples"),
+            t!("bclash.connections.waiting_samples"),
             egui::FontId::proportional(12.0),
             colors.muted,
         );
@@ -692,9 +693,9 @@ fn chart_tooltip(ui: &Ui, colors: Palette, sample: &Traffic, age: usize) {
         .map(|time| time.with_timezone(&Local).format("%H:%M:%S").to_string())
         .unwrap_or_else(|| {
             if age == 0 {
-                i18n::get("bclash.connections.sample_now").to_owned()
+                t!("bclash.connections.sample_now").to_owned()
             } else {
-                i18n::format("bclash.connections.sample_ago", &[&age])
+                t!("bclash.connections.sample_ago", age)
             }
         });
     egui::Tooltip::always_open(
@@ -713,11 +714,11 @@ fn chart_tooltip(ui: &Ui, colors: Palette, sample: &Traffic, age: usize) {
             .show(ui, |ui| {
                 for (label, rate, tint) in [
                     (
-                        i18n::get("bclash.column.download"),
+                        t!("bclash.column.download"),
                         sample.down,
                         colors.accent_text,
                     ),
-                    (i18n::get("bclash.column.upload"), sample.up, colors.green),
+                    (t!("bclash.column.upload"), sample.up, colors.green),
                 ] {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
@@ -751,7 +752,7 @@ fn connection_detail(
     status: &str,
 ) -> bool {
     let mut open = true;
-    egui::Window::new(i18n::get("bclash.connections.detail_title"))
+    egui::Window::new(t!("bclash.connections.detail_title"))
         .id(egui::Id::new("connection-detail"))
         .open(&mut open)
         .default_width(400.0)
@@ -762,25 +763,16 @@ fn connection_detail(
             ui.label(RichText::new(status).size(12.0).color(colors.muted));
             ui.separator();
             let fields = [
+                (t!("bclash.column.target"), meta.destination()),
+                (t!("bclash.connections.detail_source"), meta.source()),
                 (
-                    i18n::get("bclash.connections.detail_target"),
-                    meta.destination(),
-                ),
-                (i18n::get("bclash.connections.detail_source"), meta.source()),
-                (
-                    i18n::get("bclash.connections.detail_inbound"),
+                    t!("bclash.connections.detail_inbound"),
                     format!("{} / {}", meta.inbound, meta.network),
                 ),
+                (t!("bclash.column.rule"), connection.matched_rule()),
+                (t!("bclash.column.route"), connection.route()),
                 (
-                    i18n::get("bclash.connections.detail_rule"),
-                    connection.matched_rule(),
-                ),
-                (
-                    i18n::get("bclash.connections.detail_route"),
-                    connection.route(),
-                ),
-                (
-                    i18n::get("bclash.connections.detail_process"),
+                    t!("bclash.traffic.processes"),
                     if meta.process_path.is_empty() {
                         meta.process.clone()
                     } else {
@@ -788,11 +780,11 @@ fn connection_detail(
                     },
                 ),
                 (
-                    i18n::get("bclash.connections.detail_started"),
+                    t!("bclash.connections.detail_started"),
                     connection.start.clone(),
                 ),
                 (
-                    i18n::get("bclash.connections.detail_traffic"),
+                    t!("bclash.connections.detail_traffic"),
                     format!(
                         "{} / {}",
                         bytes(connection.download),
@@ -814,10 +806,10 @@ fn connection_detail(
 
 fn log_level_label(level: LogLevel) -> &'static str {
     match level {
-        LogLevel::Debug => i18n::get("bclash.logs.level_debug"),
-        LogLevel::Info => i18n::get("bclash.logs.level_info"),
-        LogLevel::Warn => i18n::get("bclash.logs.level_warn"),
-        LogLevel::Error => i18n::get("bclash.logs.level_error"),
+        LogLevel::Debug => "DEBUG",
+        LogLevel::Info => "INFO",
+        LogLevel::Warn => "WARN",
+        LogLevel::Error => "ERROR",
     }
 }
 
@@ -839,7 +831,7 @@ impl LogFilter {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => i18n::get("bclash.logs.filter_all"),
+            Self::All => t!("bclash.logs.filter_all"),
             Self::Level(level) => log_level_label(level),
         }
     }

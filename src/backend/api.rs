@@ -34,7 +34,7 @@ use crate::{
         TRAFFIC_SAMPLES, TestProgress, Traffic, Version, choose_healthcheck_url,
         normalize_expected_status,
     },
-    i18n,
+    t,
 };
 
 const DEFAULT_HEALTHCHECK_TIMEOUT_MS: u64 = 5_000;
@@ -66,7 +66,7 @@ impl Api {
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(5))
             .build()
-            .map_err(|_| i18n::get("bclash.error.controller_connect").to_owned())?;
+            .map_err(|_| t!("bclash.error.network_connect", "mihomo"))?;
         Ok(Self {
             controller,
             http,
@@ -247,7 +247,10 @@ impl Api {
                                     let result = api.run_ip_purity_test(&context, &paths, scope, site).await;
                                     context.update(|state| state.ip_purity_testing = None);
                                     if let Err(error) = result {
-                                        context.notify(NoticeKind::Error, i18n::format("bclash.ippuretest.failed", &[&error]));
+                                        context.notify(
+                                            NoticeKind::Error,
+                                            t!("bclash.ippuretest.failed", error),
+                                        );
                                     }
                                 });
                             }
@@ -418,7 +421,7 @@ impl Api {
     ) {
         if enable {
             let Some(target) = self.proxy_target.clone() else {
-                let error = i18n::get("bclash.core.system_proxy_no_port").to_owned();
+                let error = t!("bclash.core.system_proxy_no_port").to_owned();
                 context.update(|state| {
                     state.system_proxy.desired = false;
                     state.system_proxy.active = false;
@@ -429,7 +432,7 @@ impl Api {
                 if from_startup {
                     context.notify(
                         NoticeKind::Error,
-                        i18n::format("bclash.core.system_proxy_auto_failed", &[&error]),
+                        t!("bclash.core.system_proxy_auto_failed", error),
                     );
                 }
                 return;
@@ -441,12 +444,7 @@ impl Api {
                     .enable(&target)
             })
             .await
-            .unwrap_or_else(|error| {
-                Err(i18n::format(
-                    "bclash.core.system_proxy_apply_failed",
-                    &[&error],
-                ))
-            });
+            .unwrap_or_else(|error| Err(t!("bclash.core.system_proxy_failed", error)));
             match applied {
                 Ok(server) => {
                     let tun_result = self.disable_tun_if_enabled().await;
@@ -462,8 +460,7 @@ impl Api {
                                 state.tun_error = None;
                             }
                             Err(error) => {
-                                state.tun_error =
-                                    Some(i18n::format("bclash.core.tun_disable_failed", &[&error]));
+                                state.tun_error = Some(t!("bclash.core.tun_switch_failed", error));
                             }
                         }
                     });
@@ -479,7 +476,7 @@ impl Api {
                     if from_startup {
                         context.notify(
                             NoticeKind::Error,
-                            i18n::format("bclash.core.system_proxy_auto_failed", &[&error]),
+                            t!("bclash.core.system_proxy_auto_failed", error),
                         );
                     }
                 }
@@ -494,12 +491,7 @@ impl Api {
                 .disable()
         })
         .await
-        .unwrap_or_else(|error| {
-            Err(i18n::format(
-                "bclash.core.system_proxy_restore_failed",
-                &[&error],
-            ))
-        });
+        .unwrap_or_else(|error| Err(t!("bclash.core.system_proxy_failed", error)));
         context.update(|state| {
             state.system_proxy.changing = false;
             match disabled {
@@ -526,7 +518,7 @@ impl Api {
         if enable && !crate::desktop::is_elevated() {
             context.update(|state| {
                 state.tun_changing = false;
-                state.tun_error = Some(i18n::get("bclash.core.tun_admin_required").to_owned());
+                state.tun_error = Some(t!("bclash.core.tun_admin_required").to_owned());
             });
             return;
         }
@@ -563,7 +555,7 @@ impl Api {
                 context.update(|state| {
                     state.tun_enabled.update(Ok(false));
                     state.tun_changing = false;
-                    state.tun_error = Some(i18n::get("bclash.core.tun_enable_failed").to_owned());
+                    state.tun_error = Some(t!("bclash.core.tun_enable_failed").to_owned());
                 });
             }
             Ok(actual) => {
@@ -582,10 +574,7 @@ impl Api {
                             })
                             .await
                             .unwrap_or_else(|error| {
-                                Err(i18n::format(
-                                    "bclash.core.system_proxy_restore_failed",
-                                    &[&error],
-                                ))
+                                Err(t!("bclash.core.system_proxy_failed", error))
                             }),
                         )
                     } else {
@@ -616,8 +605,7 @@ impl Api {
             Err(error) => {
                 context.update(|state| {
                     state.tun_changing = false;
-                    state.tun_error =
-                        Some(i18n::format("bclash.core.tun_switch_failed", &[&error]));
+                    state.tun_error = Some(t!("bclash.core.tun_switch_failed", error));
                 });
             }
         }
@@ -685,7 +673,7 @@ impl Api {
                     || local.is_some_and(|proxy| proxy.all.is_some() || is_group_kind(proxy))
                     || (local.is_none() && provider.is_none())
                 {
-                    return Err(i18n::get("bclash.ippuretest.no_selection").to_owned());
+                    return Err(t!("bclash.proxies.no_selection").to_owned());
                 }
                 vec![(member, provider)]
             }
@@ -818,7 +806,7 @@ impl Api {
     async fn apply_selection(&self, selection: Selection) -> Result<(), String> {
         let group = selection.group().to_owned();
         if matches!(group.as_str(), "" | "." | "..") {
-            return Err(i18n::get("bclash.error.group_name").to_owned());
+            return Err(t!("bclash.error.invalid_name").to_owned());
         }
         let mut url = self.controller.endpoint.clone();
         url.path_segments_mut()
@@ -837,10 +825,7 @@ impl Api {
     async fn healthcheck_selected(&self, context: &Context, group: &str, member: String) {
         if member.is_empty() {
             context.update(|state| state.healthchecking = None);
-            context.notify(
-                NoticeKind::Info,
-                i18n::get("bclash.healthcheck.no_selection"),
-            );
+            context.notify(NoticeKind::Info, t!("bclash.proxies.no_selection"));
             return;
         }
 
@@ -868,10 +853,7 @@ impl Api {
                     Ok(providers) => providers.into(),
                     Err(error) => {
                         context.update(|state| state.healthchecking = None);
-                        context.notify(
-                            NoticeKind::Error,
-                            i18n::format("bclash.healthcheck.failed", &[&error]),
-                        );
+                        context.notify(NoticeKind::Error, t!("bclash.healthcheck.failed", error));
                         return;
                     }
                 };
@@ -886,17 +868,14 @@ impl Api {
         };
         let delay = self.delay(&member, &target).await.unwrap_or(0);
         let (kind, result) = if delay > 0 {
-            (
-                NoticeKind::Success,
-                i18n::format("bclash.common.milliseconds", &[&delay]),
-            )
+            (NoticeKind::Success, format!("{delay} ms"))
         } else {
             (
                 NoticeKind::Error,
-                i18n::get("bclash.proxies.latency_unavailable").to_owned(),
+                t!("bclash.proxies.latency_unavailable").to_owned(),
             )
         };
-        let text = i18n::format("bclash.healthcheck.selected_result", &[&result, &member]);
+        let text = t!("bclash.healthcheck.selected_result", result, member);
         self.finish_healthcheck(context).await;
         context.notify(kind, text);
     }
@@ -906,10 +885,7 @@ impl Api {
             Ok(catalog) => catalog,
             Err(error) => {
                 context.update(|state| state.healthchecking = None);
-                context.notify(
-                    NoticeKind::Error,
-                    i18n::format("bclash.healthcheck.failed", &[&error]),
-                );
+                context.notify(NoticeKind::Error, t!("bclash.healthcheck.failed", error));
                 return;
             }
         };
@@ -920,17 +896,14 @@ impl Api {
             Ok(providers) => providers.into(),
             Err(error) => {
                 context.update(|state| state.healthchecking = None);
-                context.notify(
-                    NoticeKind::Error,
-                    i18n::format("bclash.healthcheck.failed", &[&error]),
-                );
+                context.notify(NoticeKind::Error, t!("bclash.healthcheck.failed", error));
                 return;
             }
         };
         let targets = healthcheck_targets(&catalog, &providers, &self.healthchecks);
         if targets.is_empty() {
             context.update(|state| state.healthchecking = None);
-            context.notify(NoticeKind::Info, i18n::get("bclash.healthcheck.no_targets"));
+            context.notify(NoticeKind::Info, t!("bclash.healthcheck.no_targets"));
             return;
         }
         let total = targets.len();
@@ -961,7 +934,7 @@ impl Api {
         self.finish_healthcheck(context).await;
         context.notify(
             NoticeKind::Info,
-            i18n::format("bclash.healthcheck.completed", &[&available, &total]),
+            t!("bclash.healthcheck.completed", available, total),
         );
     }
 
@@ -987,7 +960,7 @@ impl Api {
         if matches!(name, "" | "." | "..")
             || matches!(target.provider.as_deref(), Some("" | "." | ".."))
         {
-            return Err(i18n::get("bclash.healthcheck.invalid_name").to_owned());
+            return Err(t!("bclash.error.invalid_name").to_owned());
         }
         let mut endpoint = self.controller.endpoint.clone();
         {
@@ -1020,7 +993,7 @@ impl Api {
             .map(|body| body.delay)
             .map_err(|err| {
                 if err.is_decode() {
-                    i18n::get("bclash.healthcheck.decode").to_owned()
+                    t!("bclash.error.invalid_response", "mihomo")
                 } else {
                     http_error(err)
                 }
@@ -1036,7 +1009,7 @@ impl Api {
         let response = self.send(self.request(Method::GET, url)).await?;
         response.json().await.map_err(|err| {
             if err.is_decode() {
-                i18n::get("bclash.error.controller_decode").to_owned()
+                t!("bclash.error.invalid_response", "mihomo")
             } else {
                 http_error(err)
             }
@@ -1110,16 +1083,14 @@ impl Api {
         {
             Ok(Ok((socket, _))) => socket,
             Ok(Err(WsError::Http(response))) => return status_error(response.status()),
-            Ok(Err(WsError::Tls(_))) => return i18n::get("bclash.error.ws_tls").to_owned(),
-            Ok(Err(_)) => return i18n::get("bclash.error.ws_connect").to_owned(),
-            Err(_) => return i18n::get("bclash.error.ws_timeout").to_owned(),
+            Ok(Err(_)) | Err(_) => return t!("bclash.error.ws_connect").to_owned(),
         };
         context.update(stream.opened);
         loop {
             let message = if let Some(idle_timeout) = stream.idle_timeout {
                 match time::timeout(idle_timeout, socket.next()).await {
                     Ok(message) => message,
-                    Err(_) => return i18n::get("bclash.error.ws_idle").to_owned(),
+                    Err(_) => return t!("bclash.error.ws_closed").to_owned(),
                 }
             } else {
                 socket.next().await
@@ -1128,13 +1099,13 @@ impl Api {
                 Some(Ok(Message::Text(text))) => text.into(),
                 Some(Ok(Message::Binary(bytes))) => bytes,
                 Some(Ok(Message::Close(_)) | Err(_)) | None => {
-                    return i18n::get("bclash.error.ws_closed").to_owned();
+                    return t!("bclash.error.ws_closed").to_owned();
                 }
                 _ => continue,
             };
             match serde_json::from_slice::<T>(&bytes) {
                 Ok(value) => context.update(|state| (stream.received)(state, value)),
-                Err(_) => return i18n::get("bclash.error.ws_decode").to_owned(),
+                Err(_) => return t!("bclash.error.invalid_response", "mihomo"),
             }
         }
     }
@@ -1373,20 +1344,20 @@ fn is_group_kind(proxy: &Proxy) -> bool {
 
 fn http_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
-        i18n::get("bclash.error.controller_timeout").to_owned()
+        t!("bclash.error.network_timeout", "mihomo")
     } else if error.is_connect() {
-        i18n::get("bclash.error.controller_unreachable").to_owned()
+        t!("bclash.error.controller_unreachable").to_owned()
     } else {
-        i18n::get("bclash.error.controller_request").to_owned()
+        t!("bclash.error.network_connect", "mihomo")
     }
 }
 
 fn status_error(status: StatusCode) -> String {
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            i18n::get("bclash.error.controller_denied").to_owned()
+            t!("bclash.error.controller_denied").to_owned()
         }
-        _ => i18n::format("bclash.error.controller_http", &[&status.as_u16()]),
+        _ => t!("bclash.error.network_http", "mihomo", status.as_u16()),
     }
 }
 

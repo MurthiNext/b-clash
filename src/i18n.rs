@@ -1,20 +1,79 @@
-use std::{collections::HashMap, fmt::Write as _, sync::OnceLock};
+use std::fmt::{Display, Write as _};
 
-static TRANSLATIONS: OnceLock<HashMap<String, String>> = OnceLock::new();
+include!(concat!(env!("OUT_DIR"), "/i18n.rs"));
 
-fn translations() -> &'static HashMap<String, String> {
-    TRANSLATIONS.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/lang/zh_cn.json"))
-            .expect("Invalid language file assets/lang/zh_cn.json")
-    })
+const fn lookup(key: &str) -> Option<&'static str> {
+    let target = key.as_bytes();
+    let mut low = 0;
+    let mut high = ENTRIES.len();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let (entry_key, value) = ENTRIES[mid];
+        match cmp_bytes(target, entry_key.as_bytes()) {
+            0 => return Some(value),
+            order if order < 0 => high = mid,
+            _ => low = mid + 1,
+        }
+    }
+    None
 }
 
-pub fn get(key: &'static str) -> &'static str {
-    translations().get(key).map_or(key, String::as_str)
+const fn cmp_bytes(left: &[u8], right: &[u8]) -> i8 {
+    let len = if left.len() < right.len() {
+        left.len()
+    } else {
+        right.len()
+    };
+    let mut index = 0;
+    while index < len {
+        if left[index] != right[index] {
+            return if left[index] < right[index] { -1 } else { 1 };
+        }
+        index += 1;
+    }
+    if left.len() < right.len() {
+        -1
+    } else if left.len() > right.len() {
+        1
+    } else {
+        0
+    }
 }
 
-pub fn format(key: &'static str, args: &[&dyn std::fmt::Display]) -> String {
-    let template = get(key);
+#[doc(hidden)]
+pub const fn require_template(key: &str, expected: usize) -> &'static str {
+    let Some(template) = lookup(key) else {
+        panic!("Unknown i18n key");
+    };
+    assert!(
+        placeholder_count(template.as_bytes()) == expected,
+        "i18n placeholder count mismatch"
+    );
+    template
+}
+
+const fn placeholder_count(bytes: &[u8]) -> usize {
+    let mut count = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 1 < bytes.len() {
+            match bytes[index + 1] {
+                b'%' => index += 2,
+                b's' => {
+                    count += 1;
+                    index += 2;
+                }
+                _ => index += 1,
+            }
+        } else {
+            index += 1;
+        }
+    }
+    count
+}
+
+#[doc(hidden)]
+pub fn format_template(template: &str, args: &[&dyn Display]) -> String {
     let mut result = String::with_capacity(template.len());
     let mut chars = template.chars().peekable();
     let mut next = 0;
@@ -42,4 +101,32 @@ pub fn format(key: &'static str, args: &[&dyn std::fmt::Display]) -> String {
         }
     }
     result
+}
+
+#[macro_export]
+macro_rules! t {
+    ($key:literal) => {{
+        const VALUE: &str = $crate::i18n::require_template($key, 0);
+        VALUE
+    }};
+    ($key:literal, $($arg:expr),+ $(,)?) => {{
+        const ARGS: usize = 0 $(+ { let _ = stringify!($arg); 1 })+;
+        const TEMPLATE: &str = $crate::i18n::require_template($key, ARGS);
+        $crate::i18n::format_template(TEMPLATE, &[$(&($arg) as &dyn ::std::fmt::Display),+])
+    }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_template, placeholder_count};
+
+    #[test]
+    fn counts_and_formats_placeholders() {
+        assert_eq!(placeholder_count(b"hello"), 0);
+        assert_eq!(placeholder_count(b"100%% done: %s / %s"), 2);
+        assert_eq!(
+            format_template("100%% done: %s / %s", &[&1, &2]),
+            "100% done: 1 / 2"
+        );
+    }
 }

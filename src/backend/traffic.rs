@@ -9,7 +9,7 @@ use std::{
 use super::Context;
 use crate::{
     domain::{Connections, TrafficTotals, Usage},
-    i18n,
+    t,
 };
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(15);
@@ -43,9 +43,9 @@ impl TrafficRecorder {
     pub fn load(&mut self, context: &Context, owns_instance: bool) {
         let result = match File::open(&self.path) {
             Ok(file) => serde_json::from_reader(BufReader::new(file))
-                .map_err(|_| i18n::get("bclash.error.traffic_parse").to_owned()),
+                .map_err(|_| t!("bclash.error.parse", "traffic.json")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(TrafficTotals::default()),
-            Err(error) => Err(i18n::format("bclash.error.traffic_read", &[&error.kind()])),
+            Err(error) => Err(t!("bclash.error.read", "traffic.json", error.kind())),
         };
         self.writable = owns_instance && result.is_ok();
         self.last_save = Instant::now();
@@ -53,8 +53,7 @@ impl TrafficRecorder {
             Ok(totals) => state.traffic_history.update(Ok(totals)),
             Err(error) => {
                 state.traffic_history.value = Some(TrafficTotals::default());
-                state.traffic_history.error =
-                    Some(i18n::format("bclash.traffic.memory_only", &[&error]));
+                state.traffic_history.error = Some(t!("bclash.traffic.memory_only", error));
             }
         });
     }
@@ -113,7 +112,7 @@ impl TrafficRecorder {
         let error = self
             .write(&totals)
             .err()
-            .map(|error| i18n::format("bclash.error.traffic_save", &[&error.kind()]));
+            .map(|error| t!("bclash.error.write", "traffic.json", error.kind()));
         self.dirty = error.is_some();
         context.update(|state| state.traffic_history.error = error);
     }

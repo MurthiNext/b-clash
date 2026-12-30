@@ -9,8 +9,8 @@ use crate::{
     backend::{Command, Paths, ReleasesRequest},
     desktop,
     domain::{BackendState, CoreStatus, KernelRelease},
-    i18n,
     settings::{CloseBehavior, GithubProxy, IpPuritySite, Preferences, Settings, Theme},
+    t,
 };
 
 use super::{
@@ -48,11 +48,11 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
-            Self::General => i18n::get("bclash.options.section.general"),
-            Self::Appearance => i18n::get("bclash.options.section.appearance"),
-            Self::Window => i18n::get("bclash.options.section.window"),
-            Self::Core => i18n::get("bclash.options.section.core"),
-            Self::Files => i18n::get("bclash.options.section.files"),
+            Self::General => t!("bclash.options.section.general"),
+            Self::Appearance => t!("bclash.options.section.appearance"),
+            Self::Window => t!("bclash.options.section.window"),
+            Self::Core => t!("bclash.options.section.core"),
+            Self::Files => t!("bclash.options.section.files"),
         }
     }
 
@@ -110,24 +110,24 @@ enum Entry {
 impl Entry {
     fn title(self) -> &'static str {
         match self {
-            Self::Autostart => i18n::get("bclash.options.entry.autostart"),
-            Self::SilentStart => i18n::get("bclash.options.entry.silent_start"),
-            Self::CloseBehavior => i18n::get("bclash.options.entry.close_behavior"),
-            Self::AutoElevate => i18n::get("bclash.options.entry.auto_elevate"),
-            Self::GithubProxy => i18n::get("bclash.options.entry.github_proxy"),
-            Self::IpPuritySite => i18n::get("bclash.options.entry.ip_purity_site"),
-            Self::ShowIpPurity => i18n::get("bclash.options.entry.show_ip_purity"),
-            Self::Accent => i18n::get("bclash.options.entry.accent"),
-            Self::Zoom => i18n::get("bclash.options.entry.zoom"),
-            Self::Theme => i18n::get("bclash.options.entry.theme"),
-            Self::RememberSize => i18n::get("bclash.options.entry.remember_size"),
-            Self::SystemFrame => i18n::get("bclash.options.entry.system_frame"),
-            Self::Core => i18n::get("bclash.options.entry.core"),
-            Self::SystemProxy => i18n::get("bclash.options.entry.system_proxy"),
-            Self::TunMode => i18n::get("bclash.options.entry.tun"),
-            Self::Config => i18n::get("bclash.options.entry.config"),
-            Self::ConfigDirectory => i18n::get("bclash.options.entry.config_dir"),
-            Self::WorkDirectory => i18n::get("bclash.options.entry.work_dir"),
+            Self::Autostart => t!("bclash.options.entry.autostart"),
+            Self::SilentStart => t!("bclash.options.entry.silent_start"),
+            Self::CloseBehavior => t!("bclash.options.entry.close_behavior"),
+            Self::AutoElevate => t!("bclash.options.entry.auto_elevate"),
+            Self::GithubProxy => t!("bclash.options.entry.github_proxy"),
+            Self::IpPuritySite => t!("bclash.options.entry.ip_purity_site"),
+            Self::ShowIpPurity => t!("bclash.options.entry.show_ip_purity"),
+            Self::Accent => t!("bclash.options.entry.accent"),
+            Self::Zoom => t!("bclash.options.entry.zoom"),
+            Self::Theme => t!("bclash.options.entry.theme"),
+            Self::RememberSize => t!("bclash.options.entry.remember_size"),
+            Self::SystemFrame => t!("bclash.options.entry.system_frame"),
+            Self::Core => t!("bclash.options.entry.core"),
+            Self::SystemProxy => t!("bclash.options.entry.system_proxy"),
+            Self::TunMode => t!("bclash.options.entry.tun"),
+            Self::Config => t!("bclash.options.entry.config"),
+            Self::ConfigDirectory => t!("bclash.options.entry.config_dir"),
+            Self::WorkDirectory => t!("bclash.options.entry.work_dir"),
         }
     }
 
@@ -299,7 +299,7 @@ impl Options {
                             widgets::toggle_row(
                                 ui,
                                 &mut preferences.values.healthcheck_on_start,
-                                i18n::get("bclash.core.healthcheck_on_start"),
+                                t!("bclash.core.healthcheck_on_start"),
                                 ROW_HEIGHT,
                                 colors,
                             );
@@ -338,7 +338,7 @@ impl Options {
                     });
                     if *section == Section::General {
                         if !desktop::SUPPORTED {
-                            widgets::caption(ui, i18n::get("bclash.options.windows_only"), colors);
+                            widgets::caption(ui, t!("bclash.options.windows_only"), colors);
                         }
                         if let Some(error) = &general.error {
                             ui.label(RichText::new(error).size(12.0).color(colors.red));
@@ -364,7 +364,7 @@ impl Options {
             ui,
             colors,
             &mut self.query,
-            i18n::get("bclash.options.search"),
+            t!("bclash.options.search"),
             widgets::SEARCH_WIDTH,
         );
         if self.searching()
@@ -378,8 +378,8 @@ impl Options {
             .id_salt("settings-rail")
             .show(ui, |ui| {
                 for (caption, sections) in [
-                    (i18n::get("bclash.options.rail_app"), &Section::ALL[..3]),
-                    (i18n::get("bclash.options.rail_mihomo"), &Section::ALL[3..]),
+                    (t!("bclash.options.rail_app"), &Section::ALL[..3]),
+                    ("mihomo", &Section::ALL[3..]),
                 ] {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -453,7 +453,7 @@ fn results(ui: &mut Ui, colors: Palette, query: &str) -> Option<(Section, Entry)
     if !found {
         colors.card(14).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(i18n::get("bclash.options.no_matches")).color(colors.muted));
+            ui.label(RichText::new(t!("bclash.common.no_matches")).color(colors.muted));
         });
     }
     result
@@ -498,8 +498,7 @@ fn render_row(
                 general.autostart = Some(match desktop::autostart_enabled() {
                     Ok(enabled) => enabled,
                     Err(error) => {
-                        general.error =
-                            Some(i18n::format("bclash.options.autostart_read", &[&error]));
+                        general.error = Some(t!("bclash.options.autostart_failed", error));
                         false
                     }
                 });
@@ -514,8 +513,7 @@ fn render_row(
                         general.error = None;
                     }
                     Err(error) => {
-                        general.error =
-                            Some(i18n::format("bclash.options.autostart_write", &[&error]))
+                        general.error = Some(t!("bclash.options.autostart_failed", error));
                     }
                 }
             }
@@ -677,21 +675,21 @@ fn proxy_mode_card(
     let tun_active = running && data.tun_enabled.value.unwrap_or(false);
 
     let proxy_subtitle = if data.system_proxy.changing {
-        i18n::get("bclash.core.proxy_switching")
+        t!("bclash.core.proxy_switching")
     } else if proxy_active {
         data.system_proxy
             .address
             .as_deref()
-            .unwrap_or(i18n::get("bclash.core.proxy_on"))
+            .unwrap_or(t!("bclash.core.proxy_on"))
     } else {
-        i18n::get("bclash.core.proxy_off")
+        t!("bclash.core.proxy_off")
     };
     let tun_subtitle = if data.tun_changing {
-        i18n::get("bclash.core.proxy_switching")
+        t!("bclash.core.proxy_switching")
     } else if tun_active {
-        i18n::get("bclash.core.proxy_on")
+        t!("bclash.core.proxy_on")
     } else {
-        i18n::get("bclash.core.proxy_off")
+        t!("bclash.core.proxy_off")
     };
 
     let gap = 8.0;
@@ -704,7 +702,7 @@ fn proxy_mode_card(
                 widgets::mode_button(
                     ui,
                     proxy_active,
-                    i18n::get("bclash.core.system_proxy"),
+                    t!("bclash.options.entry.system_proxy"),
                     proxy_subtitle,
                     width,
                     MODE_BUTTON_HEIGHT,
@@ -715,22 +713,21 @@ fn proxy_mode_card(
         let proxy_rect = proxy_response.rect;
         if !proxy_enabled {
             let hint = if !desktop::SUPPORTED {
-                i18n::get("bclash.core.system_proxy_windows_only")
+                t!("bclash.core.system_proxy_windows_only")
             } else if busy {
-                i18n::get("bclash.core.system_proxy_switching")
+                t!("bclash.core.proxy_switching")
             } else {
-                i18n::get("bclash.core.proxy_wait_core")
+                t!("bclash.core.proxy_wait_core")
             };
             proxy_response.on_disabled_hover_text(hint);
         } else {
             let clicked = proxy_response.clicked();
             if proxy_active && let Some(address) = &data.system_proxy.address {
-                proxy_response
-                    .on_hover_text(i18n::format("bclash.core.system_proxy_active", &[address]));
+                proxy_response.on_hover_text(t!("bclash.core.system_proxy_active", address));
             }
             if clicked {
                 *error = (!backend.send(Command::SetSystemProxy(!proxy_active)))
-                    .then(|| i18n::get("bclash.core.busy").to_owned());
+                    .then(|| t!("bclash.core.busy").to_owned());
             }
         }
 
@@ -739,7 +736,7 @@ fn proxy_mode_card(
                 widgets::mode_button(
                     ui,
                     tun_active,
-                    i18n::get("bclash.core.tun"),
+                    t!("bclash.options.entry.tun"),
                     tun_subtitle,
                     width,
                     MODE_BUTTON_HEIGHT,
@@ -750,19 +747,19 @@ fn proxy_mode_card(
         let tun_rect = tun_response.rect;
         if !tun_enabled {
             let hint = if busy {
-                i18n::get("bclash.core.tun_switching")
+                t!("bclash.core.proxy_switching")
             } else if running {
                 data.tun_enabled
                     .error
                     .as_deref()
-                    .unwrap_or(i18n::get("bclash.core.proxy_wait_core"))
+                    .unwrap_or(t!("bclash.core.proxy_wait_core"))
             } else {
-                i18n::get("bclash.core.proxy_wait_core")
+                t!("bclash.core.proxy_wait_core")
             };
             tun_response.on_disabled_hover_text(hint);
         } else if tun_response.clicked() {
             *error = (!backend.send(Command::SetTun(!tun_active)))
-                .then(|| i18n::get("bclash.core.busy").to_owned());
+                .then(|| t!("bclash.core.busy").to_owned());
         }
 
         (proxy_rect, tun_rect)
@@ -835,8 +832,7 @@ fn core_card(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if let Some(action) = core_control_icons(ui, colors, &data.core, installed) {
-                        *error = (!backend.send(action))
-                            .then(|| i18n::get("bclash.core.busy").to_owned());
+                        *error = (!backend.send(action)).then(|| t!("bclash.core.busy").to_owned());
                     }
                 });
             });
@@ -882,7 +878,7 @@ fn core_control_icons(
             true,
             colors.green,
             colors.red,
-            i18n::get("bclash.core.stop_kernel"),
+            t!("bclash.core.stop_kernel"),
             Some(Command::Stop),
         ),
         CoreStatus::Stopped | CoreStatus::Failed(_) if installed => (
@@ -891,9 +887,9 @@ fn core_control_icons(
             colors.muted,
             colors.accent_text,
             if matches!(core, CoreStatus::Stopped) {
-                i18n::get("bclash.core.start_kernel")
+                t!("bclash.core.start_kernel")
             } else {
-                i18n::get("bclash.core.retry")
+                t!("bclash.core.retry")
             },
             Some(Command::Start),
         ),
@@ -902,7 +898,7 @@ fn core_control_icons(
             false,
             colors.muted,
             colors.muted,
-            i18n::get("bclash.core.install_first_hint"),
+            t!("bclash.core.install_first_hint"),
             None,
         ),
         CoreStatus::Preparing | CoreStatus::Downloading { .. } | CoreStatus::Extras { .. } => (
@@ -910,7 +906,7 @@ fn core_control_icons(
             true,
             colors.secondary,
             colors.red,
-            i18n::get("bclash.core.cancel"),
+            t!("bclash.core.cancel"),
             Some(Command::Stop),
         ),
         CoreStatus::Stopping => (
@@ -918,7 +914,7 @@ fn core_control_icons(
             false,
             colors.muted,
             colors.muted,
-            i18n::get("bclash.core.status.stopping"),
+            t!("bclash.core.status.stopping"),
             None,
         ),
     };
@@ -945,9 +941,9 @@ fn core_control_icons(
 
     let can_restart = matches!(core, CoreStatus::Starting | CoreStatus::Running);
     let restart_tip = if can_restart {
-        i18n::get("bclash.core.restart")
+        t!("bclash.core.restart")
     } else {
-        i18n::get("bclash.core.restart_hint")
+        t!("bclash.core.restart_hint")
     };
     let restart_response = ui
         .add_enabled_ui(can_restart, |ui| {
@@ -998,14 +994,14 @@ fn core_releases_section(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(
-            RichText::new(i18n::get("bclash.core.releases.title"))
+            RichText::new(t!("bclash.core.releases.title"))
                 .size(12.0)
                 .color(colors.muted),
         );
         if releases.loading {
             ui.add(egui::Spinner::new().size(12.0).color(colors.accent_text));
         } else {
-            let tip = i18n::get("bclash.core.releases.refresh");
+            let tip = t!("bclash.core.releases.refresh");
             let refresh = widgets::icon_button(
                 ui,
                 Icon::Refresh,
@@ -1018,7 +1014,7 @@ fn core_releases_section(
             if refresh.on_hover_text(tip).clicked() {
                 *requested_releases_page = 1;
                 *error = (!backend.send(Command::FetchReleases(ReleasesRequest::Refresh)))
-                    .then(|| i18n::get("bclash.core.busy").to_owned());
+                    .then(|| t!("bclash.core.busy").to_owned());
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1026,11 +1022,11 @@ fn core_releases_section(
             widgets::compact_toggle(
                 ui,
                 show_prerelease,
-                i18n::get("bclash.core.releases.show_prerelease"),
+                t!("bclash.core.releases.show_prerelease"),
                 colors,
             );
             ui.label(
-                RichText::new(i18n::get("bclash.core.releases.show_prerelease"))
+                RichText::new(t!("bclash.core.releases.show_prerelease"))
                     .size(12.0)
                     .color(colors.muted),
             );
@@ -1065,7 +1061,7 @@ fn core_releases_section(
                     Sense::hover(),
                 );
                 if releases.loading {
-                    let text = i18n::get("bclash.core.releases.loading");
+                    let text = t!("bclash.common.loading");
                     let galley = ui.painter().layout_no_wrap(
                         text.to_owned(),
                         egui::FontId::proportional(12.5),
@@ -1105,16 +1101,16 @@ fn core_releases_section(
                     );
                     column.spacing_mut().item_spacing.y = 8.0;
                     column.label(RichText::new(load_error).size(12.0).color(colors.red));
-                    if column.button(i18n::get("bclash.core.retry")).clicked() {
+                    if column.button(t!("bclash.core.retry")).clicked() {
                         *requested_releases_page = 1;
                         *error = (!backend.send(Command::FetchReleases(ReleasesRequest::Refresh)))
-                            .then(|| i18n::get("bclash.core.busy").to_owned());
+                            .then(|| t!("bclash.core.busy").to_owned());
                     }
                 } else {
                     ui.painter().text(
                         box_rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        i18n::get("bclash.core.releases.empty"),
+                        t!("bclash.core.releases.empty"),
                         egui::FontId::proportional(12.5),
                         colors.muted,
                     );
@@ -1147,7 +1143,7 @@ fn core_releases_section(
                             core_busy,
                         ) {
                             *error = (!backend.send(Command::SwitchKernel(target)))
-                                .then(|| i18n::get("bclash.core.busy").to_owned());
+                                .then(|| t!("bclash.core.busy").to_owned());
                         }
                         if index + 1 < visible.len() || has_footer {
                             let y = ui.cursor().top();
@@ -1168,7 +1164,7 @@ fn core_releases_section(
                                 ui.add_space(12.0);
                                 ui.add(egui::Spinner::new().size(12.0).color(colors.accent_text));
                                 ui.label(
-                                    RichText::new(i18n::get("bclash.core.releases.loading_more"))
+                                    RichText::new(t!("bclash.common.loading"))
                                         .size(12.0)
                                         .color(colors.muted),
                                 );
@@ -1189,11 +1185,11 @@ fn core_releases_section(
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.add_space(10.0);
-                                    if ui.button(i18n::get("bclash.core.retry")).clicked() {
+                                    if ui.button(t!("bclash.core.retry")).clicked() {
                                         *requested_releases_page = releases.next_page;
                                         *error = (!backend
                                             .send(Command::FetchReleases(ReleasesRequest::More)))
-                                        .then(|| i18n::get("bclash.core.busy").to_owned());
+                                        .then(|| t!("bclash.core.busy").to_owned());
                                     }
                                 });
                             },
@@ -1285,7 +1281,7 @@ fn release_row(
     if release.prerelease {
         widgets::tag_pill(
             &mut row,
-            i18n::get("bclash.core.releases.prerelease"),
+            "Pre-Release",
             colors.orange.gamma_multiply(0.18),
             colors.orange,
         );
@@ -1299,7 +1295,7 @@ fn release_row(
             ui.painter().text(
                 slot.center(),
                 egui::Align2::CENTER_CENTER,
-                i18n::get("bclash.core.releases.switching"),
+                t!("bclash.core.releases.switching"),
                 egui::FontId::proportional(12.0),
                 colors.accent_text,
             );
@@ -1309,15 +1305,15 @@ fn release_row(
             ui.painter().text(
                 slot.center(),
                 egui::Align2::CENTER_CENTER,
-                i18n::get("bclash.core.releases.current"),
+                t!("bclash.core.releases.current"),
                 egui::FontId::proportional(12.0),
                 colors.accent_text,
             );
         } else {
             let label = if installed {
-                i18n::get("bclash.core.releases.switch")
+                t!("bclash.core.releases.switch")
             } else {
-                i18n::get("bclash.core.releases.install")
+                t!("bclash.core.releases.install")
             };
             let button = ui.add_enabled(
                 !core_busy,
@@ -1326,7 +1322,7 @@ fn release_row(
                     .corner_radius(6),
             );
             if core_busy {
-                button.on_disabled_hover_text(i18n::get("bclash.core.releases.switch_busy"));
+                button.on_disabled_hover_text(t!("bclash.core.busy"));
             } else if button.clicked() {
                 chosen = Some(release.clone());
             }
@@ -1346,19 +1342,18 @@ fn release_row(
 pub fn status(ui: &mut Ui, colors: Palette, data: &BackendState) {
     let (label, tint) = match &data.core {
         CoreStatus::Starting | CoreStatus::Running if data.version.error.is_some() => {
-            (i18n::get("bclash.core.status.controller"), colors.orange)
+            (t!("bclash.core.status.controller"), colors.orange)
         }
-        CoreStatus::Preparing => (i18n::get("bclash.core.status.preparing"), colors.muted),
-        CoreStatus::Downloading { .. } => (
-            i18n::get("bclash.core.status.downloading"),
-            colors.accent_text,
-        ),
-        CoreStatus::Extras { .. } => (i18n::get("bclash.core.status.extras"), colors.accent_text),
-        CoreStatus::Starting => (i18n::get("bclash.core.status.starting"), colors.accent_text),
-        CoreStatus::Stopping => (i18n::get("bclash.core.status.stopping"), colors.muted),
-        CoreStatus::Stopped => (i18n::get("bclash.core.status.stopped"), colors.muted),
-        CoreStatus::Failed(_) => (i18n::get("bclash.core.status.failed"), colors.red),
-        CoreStatus::Running => (i18n::get("bclash.core.status.running"), colors.green),
+        CoreStatus::Preparing => (t!("bclash.core.status.preparing"), colors.muted),
+        CoreStatus::Downloading { .. } => {
+            (t!("bclash.core.status.downloading"), colors.accent_text)
+        }
+        CoreStatus::Extras { .. } => (t!("bclash.core.status.extras"), colors.accent_text),
+        CoreStatus::Starting => (t!("bclash.core.start_kernel"), colors.accent_text),
+        CoreStatus::Stopping => (t!("bclash.core.status.stopping"), colors.muted),
+        CoreStatus::Stopped => (t!("bclash.core.status.stopped"), colors.muted),
+        CoreStatus::Failed(_) => (t!("bclash.core.status.failed"), colors.red),
+        CoreStatus::Running => (t!("bclash.core.status.running"), colors.green),
     };
     let hover = match &data.core {
         CoreStatus::Failed(error) => error,
@@ -1400,7 +1395,7 @@ pub fn welcome(ui: &mut Ui, colors: Palette, data: &BackendState) -> bool {
                 ui.painter().rect_filled(rect, 8.0, colors.selected);
                 icon.paint(ui, rect.center(), 16.0, colors.accent_text);
                 ui.label(
-                    RichText::new(i18n::get("bclash.core.welcome_title"))
+                    RichText::new(t!("bclash.options.entry.core"))
                         .size(15.0)
                         .strong(),
                 );
@@ -1408,17 +1403,17 @@ pub fn welcome(ui: &mut Ui, colors: Palette, data: &BackendState) -> bool {
             ui.add_space(4.0);
             stage(ui, colors, data);
             ui.add_space(4.0);
-            ui.button(i18n::get("bclash.core.welcome_action")).clicked()
+            ui.button(t!("bclash.core.welcome_action")).clicked()
         })
         .inner
 }
 
 fn stage(ui: &mut Ui, colors: Palette, data: &BackendState) {
     let hint = match &data.core {
-        CoreStatus::Preparing => i18n::get("bclash.core.stage.preparing"),
+        CoreStatus::Preparing => t!("bclash.core.stage.preparing"),
         CoreStatus::Downloading { received, total } => {
             if *total == 0 {
-                ui.label(RichText::new(i18n::get("bclash.core.stage.release")).color(colors.muted));
+                ui.label(RichText::new(t!("bclash.core.stage.release")).color(colors.muted));
             } else {
                 let fraction = *received as f32 / *total as f32;
                 ui.add(
@@ -1427,9 +1422,9 @@ fn stage(ui: &mut Ui, colors: Palette, data: &BackendState) {
                         .show_percentage(),
                 );
                 let text = if received == total {
-                    i18n::get("bclash.core.stage.verifying")
+                    t!("bclash.core.stage.verifying")
                 } else {
-                    i18n::get("bclash.core.stage.downloading")
+                    t!("bclash.core.stage.downloading")
                 };
                 ui.label(RichText::new(text).color(colors.muted));
             }
@@ -1455,18 +1450,15 @@ fn stage(ui: &mut Ui, colors: Palette, data: &BackendState) {
                     .show_percentage(),
             );
             ui.label(
-                RichText::new(i18n::format(
-                    "bclash.core.stage.extras",
-                    &[label, index, count],
-                ))
-                .color(colors.muted),
+                RichText::new(t!("bclash.core.stage.extras", label, index, count))
+                    .color(colors.muted),
             );
             return;
         }
-        CoreStatus::Starting => i18n::get("bclash.core.stage.waiting"),
-        CoreStatus::Running => i18n::get("bclash.core.stage.running"),
-        CoreStatus::Stopping => i18n::get("bclash.core.stage.stopping"),
-        CoreStatus::Stopped => i18n::get("bclash.core.stage.stopped"),
+        CoreStatus::Starting => t!("bclash.core.stage.waiting"),
+        CoreStatus::Running => t!("bclash.core.stage.running"),
+        CoreStatus::Stopping => t!("bclash.core.stage.stopping"),
+        CoreStatus::Stopped => t!("bclash.core.stage.stopped"),
         CoreStatus::Failed(error) => {
             ui.label(RichText::new(error).color(colors.red));
             return;
@@ -1481,9 +1473,9 @@ fn stage(ui: &mut Ui, colors: Palette, data: &BackendState) {
 
 fn file_control(ui: &mut Ui, colors: Palette, path: &Path, edit: bool) -> bool {
     let label = if edit {
-        i18n::get("bclash.options.file_edit")
+        t!("bclash.options.file_edit")
     } else {
-        i18n::get("bclash.options.file_open")
+        t!("bclash.options.file_open")
     };
     let icon = if edit { Icon::External } else { Icon::Folder };
     let mut text = egui::text::LayoutJob::default();
@@ -1514,14 +1506,14 @@ fn file_control(ui: &mut Ui, colors: Palette, path: &Path, edit: bool) -> bool {
 
 fn open_path(path: &Path, edit: bool) -> Result<(), String> {
     if !path.exists() {
-        return Err(i18n::get("bclash.options.file_missing").to_owned());
+        return Err(t!("bclash.options.file_missing").to_owned());
     }
-    if edit {
-        edit_config(path).map_err(|_| i18n::get("bclash.options.file_edit_failed").to_owned())
+    let result = if edit {
+        edit_config(path)
     } else {
         open::that_detached(path)
-            .map_err(|_| i18n::get("bclash.options.file_open_failed").to_owned())
-    }
+    };
+    result.map_err(|_| t!("bclash.options.file_open_failed").to_owned())
 }
 
 fn edit_config(path: &Path) -> io::Result<()> {

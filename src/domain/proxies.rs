@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, net::IpAddr};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::i18n;
+use crate::t;
 
 pub const DEFAULT_HEALTHCHECK_URL: &str = "https://www.gstatic.com/generate_204";
 
@@ -81,7 +81,7 @@ impl IpPurity {
         self.risk
             .and_then(|risk| 100_u8.checked_sub(risk))
             .map_or_else(
-                || i18n::get("bclash.ippuretest.no_score").to_owned(),
+                || t!("bclash.ippuretest.no_score").to_owned(),
                 |purity| format!("{purity}%"),
             )
     }

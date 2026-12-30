@@ -6,8 +6,8 @@ use crate::{
         BackendState, Catalog, ConfiguredGroup, GLOBAL_GROUP, IpPurity, Proxy, ProxyProviders,
         RoutingMode, choose_healthcheck_url,
     },
-    i18n,
     settings::{IpPuritySite, Settings},
+    t,
 };
 use eframe::egui::{
     Align, Align2, Button, Color32, CursorIcon, FontId, Label, Layout, Pos2, Rect, Response,
@@ -46,17 +46,13 @@ impl Proxies {
     ) {
         feed_error(ui, colors, &data.proxies);
         if let Some(error) = &data.switch_error {
-            notice(
-                ui,
-                colors,
-                &i18n::format("bclash.proxies.switch_failed", &[error]),
-            );
+            notice(ui, colors, &t!("bclash.proxies.switch_failed", error));
         }
         let Some(catalog) = &data.proxies.value else {
             waiting(
                 ui,
                 colors,
-                i18n::get("bclash.proxies.loading"),
+                t!("bclash.common.loading"),
                 data.proxies.error.is_some(),
             );
             return;
@@ -92,7 +88,7 @@ impl Proxies {
             )
         });
         let Some((first, _)) = groups.first() else {
-            empty(ui, colors, i18n::get("bclash.proxies.empty_groups"));
+            empty(ui, colors, t!("bclash.proxies.empty_groups"));
             return;
         };
         let displayed = groups
@@ -120,7 +116,7 @@ impl Proxies {
         let width = ui.available_width();
         let (selection, content_right) = if width < 420.0 {
             ui.horizontal(|ui| {
-                widgets::caption(ui, i18n::get("bclash.proxies.groups"), colors);
+                widgets::caption(ui, t!("bclash.proxies.groups"), colors);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let width = (ui.available_width() - 8.0).clamp(0.0, 230.0);
                     widgets::select("proxy-group", &self.group, width, colors).show_ui(ui, |ui| {
@@ -233,16 +229,15 @@ impl Proxies {
         header_row(ui, "member-title", 28.0, |ui| {
             ui.add(
                 Label::new(theme::digits(
-                    i18n::format("bclash.proxies.available", &[&available, &all.len()]),
+                    t!("bclash.proxies.available", available, all.len()),
                     13.0,
                     colors.muted,
                 ))
                 .show_tooltip_when_elided(false),
             )
-            .on_hover_text(i18n::get("bclash.proxies.available_hint"));
+            .on_hover_text(t!("bclash.proxies.available_hint"));
             if switching {
-                ui.spinner()
-                    .on_hover_text(i18n::get("bclash.proxies.switching"));
+                ui.spinner().on_hover_text(t!("bclash.proxies.switching"));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(source) = view.icon(&self.group, group) {
@@ -262,16 +257,16 @@ impl Proxies {
         });
         let route = view.route(group);
         let current = if route.is_empty() {
-            i18n::get("bclash.proxies.outbound_auto").to_owned()
+            t!("bclash.proxies.outbound_auto").to_owned()
         } else {
-            i18n::format("bclash.proxies.outbound", &[&route])
+            t!("bclash.proxies.outbound", route)
         };
         let search_changed = header_row(ui, "member-toolbar", 32.0, |ui| {
             let changed = widgets::search(
                 ui,
                 colors,
                 &mut self.search,
-                i18n::get("bclash.proxies.search"),
+                t!("bclash.proxies.search"),
                 widgets::SEARCH_WIDTH,
             )
             .changed();
@@ -288,10 +283,7 @@ impl Proxies {
         });
         if group.automatic() && !group.fixed.is_empty() {
             if ui
-                .add_enabled(
-                    can_switch,
-                    Button::new(i18n::get("bclash.proxies.restore_auto")),
-                )
+                .add_enabled(can_switch, Button::new(t!("bclash.proxies.restore_auto")))
                 .clicked()
             {
                 selection = Some(Selection::Automatic {
@@ -299,7 +291,7 @@ impl Proxies {
                 });
             }
         } else if !group.selectable() {
-            widgets::caption(ui, i18n::get("bclash.proxies.auto_selected"), colors);
+            widgets::caption(ui, t!("bclash.proxies.auto_selected"), colors);
         }
         ui.separator();
 
@@ -312,9 +304,9 @@ impl Proxies {
                 ui,
                 colors,
                 if all.is_empty() {
-                    i18n::get("bclash.proxies.group_empty")
+                    t!("bclash.proxies.group_empty")
                 } else {
-                    i18n::get("bclash.proxies.no_matches")
+                    t!("bclash.common.no_matches")
                 },
             );
             return (selection, ui.max_rect().right());
@@ -393,13 +385,13 @@ fn group_list<'a>(
 ) -> Option<&'a str> {
     header_row(ui, "group-title", 28.0, |ui| {
         ui.label(theme::digits(
-            i18n::format("bclash.proxies.group_count", &[&groups.len()]),
+            t!("bclash.proxies.group_count", groups.len()),
             13.0,
             colors.muted,
         ));
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.label(
-                RichText::new(i18n::get("bclash.proxies.groups"))
+                RichText::new(t!("bclash.proxies.groups"))
                     .size(16.0)
                     .strong(),
             );
@@ -493,9 +485,9 @@ fn group_card(
             ui.label(&group.kind);
             let route = view.route(group);
             if !route.is_empty() {
-                ui.label(i18n::format("bclash.proxies.outbound", &[&route]));
+                ui.label(t!("bclash.proxies.outbound", route));
             }
-            ui.label(i18n::format("bclash.proxies.latency", &[&latency.label()]));
+            ui.label(t!("bclash.proxies.latency", latency.label()));
             if let Some(result) = purity {
                 ui.label(ippuretest::details(view.purity_site, result));
             }
@@ -545,8 +537,8 @@ impl Member<'_> {
         let top = rect.top() + 20.0;
         let bottom = rect.bottom() - 20.0;
         let state = match (pinned, active) {
-            (true, _) => i18n::get("bclash.proxies.pinned"),
-            (_, true) => i18n::get("bclash.proxies.active"),
+            (true, _) => t!("bclash.proxies.pinned"),
+            (_, true) => t!("bclash.proxies.active"),
             _ => "",
         };
         let mut name_right = right;
@@ -574,7 +566,7 @@ impl Member<'_> {
             .proxy
             .map(|proxy| proxy.kind.as_str())
             .filter(|kind| !kind.is_empty())
-            .unwrap_or(i18n::get("bclash.proxies.type_unknown"));
+            .unwrap_or(t!("bclash.proxies.type_unknown"));
         let udp = self.proxy.and_then(|proxy| proxy.udp);
         let delay = self.latency.paint(ui, Pos2::new(right, bottom), colors);
         let mut details = text_job(kind, 11.5, colors.muted);
@@ -591,9 +583,9 @@ impl Member<'_> {
             .on_hover_ui(|ui| {
                 ui.label(RichText::new(self.name).strong());
                 let udp = match udp {
-                    Some(true) => i18n::get("bclash.proxies.udp_supported"),
-                    Some(false) => i18n::get("bclash.proxies.udp_unsupported"),
-                    None => i18n::get("bclash.proxies.udp_unknown"),
+                    Some(true) => t!("bclash.proxies.udp_supported"),
+                    Some(false) => t!("bclash.proxies.udp_unsupported"),
+                    None => t!("bclash.proxies.udp_unknown"),
                 };
                 ui.label(format!("{kind}  {udp}  {}", self.latency.label()));
                 if let Some(result) = purity {
@@ -602,12 +594,12 @@ impl Member<'_> {
                 if let Some(proxy) = self.proxy {
                     let route = view.route(proxy);
                     if !route.is_empty() {
-                        ui.label(i18n::format("bclash.proxies.outbound", &[&route]));
+                        ui.label(t!("bclash.proxies.outbound", route));
                     }
                 }
                 if !state.is_empty() {
                     ui.label(if active && pinned {
-                        i18n::get("bclash.proxies.active_pinned")
+                        t!("bclash.proxies.active_pinned")
                     } else {
                         state
                     });
@@ -722,10 +714,10 @@ enum Latency {
 impl Latency {
     fn label(self) -> String {
         match self {
-            Self::Measured(delay) => i18n::format("bclash.common.milliseconds", &[&delay]),
-            Self::Unavailable => i18n::get("bclash.proxies.latency_unavailable").to_owned(),
-            Self::Untested => i18n::get("bclash.proxies.latency_untested").to_owned(),
-            Self::Unknown => i18n::get("bclash.proxies.latency_unknown").to_owned(),
+            Self::Measured(delay) => format!("{delay} ms"),
+            Self::Unavailable => t!("bclash.proxies.latency_unavailable").to_owned(),
+            Self::Untested => t!("bclash.proxies.latency_untested").to_owned(),
+            Self::Unknown => t!("bclash.proxies.latency_unknown").to_owned(),
         }
     }
 

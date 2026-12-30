@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     domain::{BackendState, CoreStatus, KernelRelease, NoticeKind, SystemProxyState},
-    i18n,
+    t,
 };
 
 pub(crate) async fn run(
@@ -100,10 +100,8 @@ pub(crate) async fn run(
         let command = tokio::select! {
             result = process.wait() => {
                 let error = match result {
-                    Ok(status) => i18n::format("bclash.error.mihomo_exited", &[&status]),
-                    Err(error) => {
-                        i18n::format("bclash.error.process_status", &[&error.kind()])
-                    }
+                    Ok(status) => t!("bclash.error.mihomo_exited", status),
+                    Err(error) => t!("bclash.error.kernel_process", error.kind()),
                 };
                 drop(process);
                 restore_system_proxy(&system_proxy, &context);
@@ -126,7 +124,7 @@ pub(crate) async fn run(
                 drop(process);
                 reset(
                     &context,
-                    CoreStatus::Failed(i18n::format("bclash.error.stop_confirm", &[&error.kind()])),
+                    CoreStatus::Failed(t!("bclash.error.kernel_process", error.kind())),
                 );
                 next = match command {
                     Some(_) => next_control(&mut commands, &context).await,
@@ -265,7 +263,7 @@ async fn download_kernel(
         Phase::Failed(error) => {
             reset(
                 context,
-                CoreStatus::Failed(i18n::format("bclash.error.kernel_download", &[&error])),
+                CoreStatus::Failed(t!("bclash.error.kernel_download", error)),
             );
             return next_control(commands, context).await;
         }
@@ -281,16 +279,13 @@ async fn download_kernel(
 
     reset(context, CoreStatus::Stopped);
     if extras.is_empty() {
-        context.notify(
-            NoticeKind::Success,
-            i18n::get("bclash.core.toast.downloaded"),
-        );
+        context.notify(NoticeKind::Success, t!("bclash.core.toast.downloaded"));
     } else {
         context.notify(
             NoticeKind::Success,
-            i18n::format(
-                "bclash.core.toast.downloaded_extras",
-                &[&extras.join(i18n::get("bclash.common.list_separator"))],
+            t!(
+                "bclash.core.toast.extras_completed",
+                extras.join(t!("bclash.common.list_separator"))
             ),
         );
     }
@@ -321,7 +316,7 @@ async fn switch_kernel(
         Phase::Failed(error) => {
             reset(
                 context,
-                CoreStatus::Failed(i18n::format("bclash.error.kernel_download", &[&error])),
+                CoreStatus::Failed(t!("bclash.error.kernel_download", error)),
             );
             return next_control(commands, context).await;
         }
@@ -337,14 +332,14 @@ async fn switch_kernel(
 
     context.notify(
         NoticeKind::Success,
-        i18n::format("bclash.core.toast.switched", &[&release.version]),
+        t!("bclash.core.toast.switched", release.version),
     );
     if !extras.is_empty() {
         context.notify(
             NoticeKind::Success,
-            i18n::format(
-                "bclash.core.toast.downloaded_extras",
-                &[&extras.join(i18n::get("bclash.common.list_separator"))],
+            t!(
+                "bclash.core.toast.extras_completed",
+                extras.join(t!("bclash.common.list_separator"))
             ),
         );
     }
@@ -361,7 +356,7 @@ async fn complete_extras(
     commands: &mut mpsc::Receiver<Command>,
 ) -> Option<Vec<&'static str>> {
     let config = init_config(&paths.config)
-        .map_err(|error| i18n::format("bclash.error.config_init", &[&error.kind()]))
+        .map_err(|error| t!("bclash.error.write", "config.yaml", error.kind()))
         .and_then(|()| Config::read(&paths.config));
     match config {
         Ok(config) => match phase(
@@ -373,16 +368,13 @@ async fn complete_extras(
         {
             Phase::Done(extras) => Some(extras),
             Phase::Cancelled => {
-                context.notify(
-                    NoticeKind::Info,
-                    i18n::get("bclash.core.toast.extras_cancelled"),
-                );
+                context.notify(NoticeKind::Info, t!("bclash.core.toast.extras_cancelled"));
                 None
             }
             Phase::Failed(error) => {
                 context.notify(
                     NoticeKind::Error,
-                    i18n::format("bclash.core.toast.extras_failed", &[&error]),
+                    t!("bclash.core.toast.extras_failed", error),
                 );
                 Some(Vec::new())
             }
@@ -390,7 +382,7 @@ async fn complete_extras(
         Err(error) => {
             context.notify(
                 NoticeKind::Error,
-                i18n::format("bclash.core.toast.extras_failed", &[&error]),
+                t!("bclash.core.toast.extras_failed", error),
             );
             Some(Vec::new())
         }
@@ -448,7 +440,7 @@ async fn start(
         ippuretest::load(paths, context);
     }
     init_config(&paths.config)
-        .map_err(|err| i18n::format("bclash.error.config_init", &[&err.kind()]))?;
+        .map_err(|err| t!("bclash.error.write", "config.yaml", err.kind()))?;
     let (mut config, config_source) = Config::read_with_source(&paths.config)?;
     #[cfg(windows)]
     let store_fake_ip = config.stores_fake_ip();
@@ -469,9 +461,9 @@ async fn start(
         Ok(labels) if !labels.is_empty() => {
             context.notify(
                 NoticeKind::Success,
-                i18n::format(
+                t!(
                     "bclash.core.toast.extras_completed",
-                    &[&labels.join(i18n::get("bclash.common.list_separator"))],
+                    labels.join(t!("bclash.common.list_separator"))
                 ),
             );
         }
@@ -479,7 +471,7 @@ async fn start(
         Err(error) => {
             context.notify(
                 NoticeKind::Error,
-                i18n::format("bclash.core.toast.extras_failed_start", &[&error]),
+                t!("bclash.core.toast.extras_failed", error),
             );
         }
     }
@@ -509,19 +501,19 @@ async fn start(
         store_fake_ip,
     )
     .await
-    .map_err(|err| i18n::format("bclash.error.mihomo_spawn", &[&err.kind()]))?;
+    .map_err(|err| t!("bclash.error.mihomo_spawn", err.kind()))?;
     Ok((process, api))
 }
 
 fn verify_kernel(binary: &Path) -> Result<(), String> {
     match binary.metadata() {
         Ok(info) if info.is_file() && info.len() > 0 => Ok(()),
-        Ok(info) if info.is_file() => Err(i18n::get("bclash.error.kernel_empty").to_owned()),
-        Ok(_) => Err(i18n::get("bclash.error.kernel_path_occupied").to_owned()),
+        Ok(info) if info.is_file() => Err(t!("bclash.error.kernel_missing").to_owned()),
+        Ok(_) => Err(t!("bclash.error.kernel_path_occupied").to_owned()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Err(i18n::get("bclash.error.kernel_missing").to_owned())
+            Err(t!("bclash.error.kernel_missing").to_owned())
         }
-        Err(error) => Err(i18n::format("bclash.error.kernel_read", &[&error.kind()])),
+        Err(error) => Err(t!("bclash.error.read", "mihomo", error.kind())),
     }
 }
 

@@ -6,7 +6,7 @@ pub use windows::{
     run_tray, run_window_child, set_autostart,
 };
 
-use crate::i18n;
+use crate::t;
 
 pub const SUPPORTED: bool = cfg!(windows);
 pub const WINDOW_RESIZE_GRIP: f32 = 5.0;
@@ -81,8 +81,8 @@ pub use unsupported::*;
 
 pub fn elevation_error(error: std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::Interrupted {
-        i18n::get("bclash.desktop.elevation_cancelled").to_owned()
+        t!("bclash.desktop.elevation_cancelled").to_owned()
     } else {
-        i18n::format("bclash.desktop.elevation_failed", &[&error])
+        t!("bclash.desktop.elevation_failed", error)
     }
 }

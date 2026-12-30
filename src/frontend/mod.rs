@@ -21,11 +21,12 @@ use eframe::egui::{
 };
 
 use crate::{
+    APP_NAME,
     backend::Command,
     desktop,
     domain::{BackendState, CoreStatus, NoticeKind, RoutingMode},
-    i18n,
     settings::{CloseBehavior, Preferences},
+    t,
 };
 
 pub use self::backend::{BackendClient, LocalBackend};
@@ -81,13 +82,13 @@ impl Page {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Proxies => i18n::get("bclash.page.proxies"),
-            Self::Rules => i18n::get("bclash.page.rules"),
-            Self::Logs => i18n::get("bclash.page.logs"),
-            Self::Connections => i18n::get("bclash.page.connections"),
-            Self::Traffic => i18n::get("bclash.page.traffic"),
-            Self::Options => i18n::get("bclash.page.options"),
-            Self::Resources => i18n::get("bclash.page.resources"),
+            Self::Proxies => t!("bclash.page.proxies"),
+            Self::Rules => t!("bclash.page.rules"),
+            Self::Logs => t!("bclash.page.logs"),
+            Self::Connections => t!("bclash.page.connections"),
+            Self::Traffic => t!("bclash.page.traffic"),
+            Self::Options => t!("bclash.page.options"),
+            Self::Resources => t!("bclash.page.resources"),
         }
     }
 
@@ -143,7 +144,7 @@ impl WindowState {
             viewport = viewport.with_position(position);
         }
         eframe::run_native(
-            i18n::get("bclash.app.name"),
+            APP_NAME,
             eframe::NativeOptions {
                 viewport,
                 run_and_return: true,
@@ -295,14 +296,14 @@ impl<'a> App<'a> {
                 );
                 title.spacing_mut().item_spacing.x = 5.0;
                 title.image((self.logo.id(), Vec2::splat(18.0)));
-                title.label(RichText::new(i18n::get("bclash.app.name")).size(15.0));
+                title.label(RichText::new(APP_NAME).size(15.0));
                 let caption = frame.caption(ui, brand);
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.add_space(12.0);
                     if widgets::list_item(
                         ui,
                         Some(Icon::Options),
-                        i18n::get("bclash.page.options"),
+                        t!("bclash.page.options"),
                         self.state.page == Page::Options,
                         palette,
                     )
@@ -321,7 +322,7 @@ impl<'a> App<'a> {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add_space(8.0);
-                            widgets::caption(ui, i18n::get("bclash.nav.console"), palette);
+                            widgets::caption(ui, t!("bclash.nav.console"), palette);
                         });
                         ui.add_space(4.0);
                         for page in Page::NAVIGATION {
@@ -636,9 +637,9 @@ impl Drop for App<'_> {
 
 fn routing_mode_label(mode: RoutingMode) -> &'static str {
     match mode {
-        RoutingMode::Rule => i18n::get("bclash.routing.rule"),
-        RoutingMode::Global => i18n::get("bclash.routing.global"),
-        RoutingMode::Direct => i18n::get("bclash.routing.direct"),
+        RoutingMode::Rule => t!("bclash.routing.rule"),
+        RoutingMode::Global => t!("bclash.routing.global"),
+        RoutingMode::Direct => t!("bclash.routing.direct"),
     }
 }
 
@@ -666,22 +667,22 @@ fn routing_mode_control(
             let response = ui.add_enabled(ready, button);
             if !ready {
                 response.on_disabled_hover_text(if data.changing_mode {
-                    i18n::get("bclash.mode.switching")
+                    t!("bclash.mode.switching")
                 } else {
                     data.routing_mode
                         .error
                         .as_deref()
-                        .unwrap_or(i18n::get("bclash.mode.waiting"))
+                        .unwrap_or(t!("bclash.mode.waiting"))
                 });
             } else if response.clicked() && !selected && !backend.send(Command::SwitchMode(mode)) {
-                toasts.push(NoticeKind::Error, i18n::get("bclash.mode.request_failed"));
+                toasts.push(NoticeKind::Error, t!("bclash.core.busy"));
             }
         }
     });
     if let Some(error) = &data.mode_error {
         ui.add(
             Label::new(
-                RichText::new(i18n::get("bclash.mode.switch_failed"))
+                RichText::new(t!("bclash.mode.switch_failed"))
                     .size(11.0)
                     .color(palette.orange),
             )
@@ -722,17 +723,13 @@ fn title_bar(
             },
         );
         label.append(
-            i18n::get("bclash.nav.back_home"),
+            t!("bclash.nav.back_home"),
             6.0,
             egui::TextFormat::simple(egui::FontId::proportional(13.0), palette.text),
         );
         let button = start.add(Button::new(label).corner_radius(7));
         button.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                true,
-                i18n::get("bclash.nav.back_home"),
-            )
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t!("bclash.nav.back_home"))
         });
         left = button.rect.right();
         back = button.clicked();

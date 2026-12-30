@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::i18n;
+use crate::t;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -32,11 +32,11 @@ impl Theme {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Plain => i18n::get("bclash.theme.plain"),
-            Self::Dark => i18n::get("bclash.theme.dark"),
-            Self::Light => i18n::get("bclash.theme.light"),
-            Self::IridiumDark => i18n::get("bclash.theme.iridium_dark"),
-            Self::IridiumLight => i18n::get("bclash.theme.iridium_light"),
+            Self::Plain => t!("bclash.theme.plain"),
+            Self::Dark => t!("bclash.theme.dark"),
+            Self::Light => t!("bclash.theme.light"),
+            Self::IridiumDark => t!("bclash.theme.iridium_dark"),
+            Self::IridiumLight => t!("bclash.theme.iridium_light"),
         }
     }
 
@@ -131,11 +131,8 @@ impl GithubProxy {
     pub const ALL: [Self; 3] = [Self::None, Self::ProxyCc, Self::GhProxyCom];
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::None => i18n::get("bclash.github_proxy.none"),
-            Self::ProxyCc => i18n::get("bclash.github_proxy.proxy_cc"),
-            Self::GhProxyCom => i18n::get("bclash.github_proxy.gh_proxy"),
-        }
+        self.prefix()
+            .unwrap_or_else(|| t!("bclash.github_proxy.none"))
     }
 
     pub fn prefix(self) -> Option<&'static str> {
@@ -176,8 +173,8 @@ impl CloseBehavior {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Exit => i18n::get("bclash.close_behavior.exit"),
-            Self::Tray => i18n::get("bclash.close_behavior.tray"),
+            Self::Exit => t!("bclash.close_behavior.exit"),
+            Self::Tray => t!("bclash.close_behavior.tray"),
         }
     }
 }
@@ -258,9 +255,9 @@ impl Preferences {
     pub fn load(path: PathBuf) -> Self {
         let loaded = match File::open(&path) {
             Ok(file) => serde_json::from_reader::<_, Settings>(file)
-                .map_err(|_| i18n::get("bclash.error.settings_parse").to_owned()),
+                .map_err(|_| t!("bclash.error.parse", "settings.json")),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
-            Err(err) => Err(i18n::format("bclash.error.settings_read", &[&err.kind()])),
+            Err(err) => Err(t!("bclash.error.read", "settings.json", err.kind())),
         };
         let readable = loaded.is_ok();
         let (mut values, error) = match loaded {
@@ -312,10 +309,7 @@ impl Preferences {
                 self.error = None;
             }
             Err(error) => {
-                self.error = Some(i18n::format(
-                    "bclash.error.settings_write",
-                    &[&error.kind()],
-                ));
+                self.error = Some(t!("bclash.error.write", "settings.json", error.kind()));
             }
         }
     }
