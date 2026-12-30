@@ -18,7 +18,7 @@ use super::{
     traffic::TrafficRecorder,
 };
 use crate::{
-    domain::{BackendState, CoreStatus, NoticeKind, SystemProxyState},
+    domain::{BackendState, CoreStatus, KernelRelease, NoticeKind, SystemProxyState},
     i18n,
 };
 
@@ -28,6 +28,7 @@ pub(crate) async fn run(
     mut commands: mpsc::Receiver<Command>,
 ) {
     let mut next = Some(Command::Start);
+    let mut restart_after_switch = false;
     let mut lock = None;
     let traffic = Arc::new(Mutex::new(TrafficRecorder::new(
         paths.config_dir.join("traffic.json"),
@@ -38,17 +39,27 @@ pub(crate) async fn run(
     while let Some(command) = next {
         match command {
             Command::Stop => {
+                restart_after_switch = false;
                 restore_system_proxy(&system_proxy, &context);
                 reset(&context, CoreStatus::Stopped);
                 next = next_control(&mut commands, &context).await;
                 continue;
             }
             Command::Download => {
+                restart_after_switch = false;
                 restore_system_proxy(&system_proxy, &context);
                 next = download_kernel(&paths, &context, &mut commands).await;
                 continue;
             }
-            Command::Start => {}
+            Command::SwitchKernel(release) => {
+                let restart = std::mem::take(&mut restart_after_switch);
+                restore_system_proxy(&system_proxy, &context);
+                next = switch_kernel(&paths, &context, &mut commands, release, restart).await;
+                continue;
+            }
+            Command::Start => {
+                restart_after_switch = false;
+            }
             other => {
                 apply_command(&context, other);
                 next = next_control(&mut commands, &context).await;
@@ -68,6 +79,9 @@ pub(crate) async fn run(
         let (mut process, api) = match started {
             StartResult::Ready(process, api) => (*process, *api),
             StartResult::Command(command) => {
+                if matches!(command, Command::SwitchKernel(_)) {
+                    restart_after_switch = true;
+                }
                 next = Some(command);
                 continue;
             }
@@ -100,6 +114,9 @@ pub(crate) async fn run(
             }
             command = api.observe(&context, &paths, &mut commands, &traffic, &system_proxy) => command,
         };
+        if matches!(command, Some(Command::SwitchKernel(_))) {
+            restart_after_switch = true;
+        }
         restore_system_proxy(&system_proxy, &context);
         reset(&context, CoreStatus::Stopping);
         finish_traffic(&traffic, &context);
@@ -147,7 +164,10 @@ async fn start_or_command(
                     return StartResult::Closed;
                 };
                 match command {
-                    control @ (Command::Start | Command::Stop | Command::Download) => {
+                    control @ (Command::Start
+                    | Command::Stop
+                    | Command::Download
+                    | Command::SwitchKernel(_)) => {
                         return StartResult::Command(control);
                     }
                     other => apply_command(context, other),
@@ -168,7 +188,10 @@ async fn next_control(
     loop {
         let command = commands.recv().await?;
         match command {
-            control @ (Command::Start | Command::Stop | Command::Download) => {
+            control @ (Command::Start
+            | Command::Stop
+            | Command::Download
+            | Command::SwitchKernel(_)) => {
                 return Some(control);
             }
             other => apply_command(context, other),
@@ -181,9 +204,11 @@ fn apply_command(context: &Context, command: Command) {
         Command::ClearLogs => context.clear_logs(),
         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
         Command::SetHealthCheckOnStart(enabled) => context.set_healthcheck_on_start(enabled),
+        Command::FetchReleases(request) => install::spawn_fetch_releases(context, request),
         Command::Start
         | Command::Stop
         | Command::Download
+        | Command::SwitchKernel(_)
         | Command::Select(_)
         | Command::SwitchMode(_)
         | Command::HealthCheck(_)
@@ -244,48 +269,14 @@ async fn download_kernel(
             );
             return next_control(commands, context).await;
         }
-        Phase::Done(()) => {}
+        Phase::Done(version) => {
+            context.update(|state| state.installed_version = Some(version));
+        }
     }
 
-    let config = init_config(&paths.config)
-        .map_err(|error| i18n::format("bclash.error.config_init", &[&error.kind()]))
-        .and_then(|()| Config::read(&paths.config));
-    let extras = match config {
-        Ok(config) => {
-            match phase(
-                geo::complete(&paths.work, &config, context),
-                commands,
-                context,
-            )
-            .await
-            {
-                Phase::Done(extras) => extras,
-                Phase::Cancelled => {
-                    reset(context, CoreStatus::Stopped);
-                    context.notify(
-                        NoticeKind::Info,
-                        i18n::get("bclash.core.toast.extras_cancelled"),
-                    );
-                    return next_control(commands, context).await;
-                }
-                Phase::Failed(error) => {
-                    reset(context, CoreStatus::Stopped);
-                    context.notify(
-                        NoticeKind::Error,
-                        i18n::format("bclash.core.toast.extras_failed", &[&error]),
-                    );
-                    return next_control(commands, context).await;
-                }
-            }
-        }
-        Err(error) => {
-            reset(context, CoreStatus::Stopped);
-            context.notify(
-                NoticeKind::Error,
-                i18n::format("bclash.core.toast.extras_failed", &[&error]),
-            );
-            return next_control(commands, context).await;
-        }
+    let Some(extras) = complete_extras(paths, context, commands).await else {
+        reset(context, CoreStatus::Stopped);
+        return next_control(commands, context).await;
     };
 
     reset(context, CoreStatus::Stopped);
@@ -306,6 +297,106 @@ async fn download_kernel(
     next_control(commands, context).await
 }
 
+async fn switch_kernel(
+    paths: &Paths,
+    context: &Context,
+    commands: &mut mpsc::Receiver<Command>,
+    release: KernelRelease,
+    restart: bool,
+) -> Option<Command> {
+    reset(context, CoreStatus::Preparing);
+    context.update(|state| state.switching_version = Some(release.version.clone()));
+    let binary = paths.binary();
+    match phase(
+        install::download_release(&binary, &release, context),
+        commands,
+        context,
+    )
+    .await
+    {
+        Phase::Cancelled => {
+            reset(context, CoreStatus::Stopped);
+            return next_control(commands, context).await;
+        }
+        Phase::Failed(error) => {
+            reset(
+                context,
+                CoreStatus::Failed(i18n::format("bclash.error.kernel_download", &[&error])),
+            );
+            return next_control(commands, context).await;
+        }
+        Phase::Done(()) => {
+            context.update(|state| state.installed_version = Some(release.version.clone()));
+        }
+    }
+
+    let Some(extras) = complete_extras(paths, context, commands).await else {
+        reset(context, CoreStatus::Stopped);
+        return next_control(commands, context).await;
+    };
+
+    context.notify(
+        NoticeKind::Success,
+        i18n::format("bclash.core.toast.switched", &[&release.version]),
+    );
+    if !extras.is_empty() {
+        context.notify(
+            NoticeKind::Success,
+            i18n::format(
+                "bclash.core.toast.downloaded_extras",
+                &[&extras.join(i18n::get("bclash.common.list_separator"))],
+            ),
+        );
+    }
+    if restart {
+        return Some(Command::Start);
+    }
+    reset(context, CoreStatus::Stopped);
+    next_control(commands, context).await
+}
+
+async fn complete_extras(
+    paths: &Paths,
+    context: &Context,
+    commands: &mut mpsc::Receiver<Command>,
+) -> Option<Vec<&'static str>> {
+    let config = init_config(&paths.config)
+        .map_err(|error| i18n::format("bclash.error.config_init", &[&error.kind()]))
+        .and_then(|()| Config::read(&paths.config));
+    match config {
+        Ok(config) => match phase(
+            geo::complete(&paths.work, &config, context),
+            commands,
+            context,
+        )
+        .await
+        {
+            Phase::Done(extras) => Some(extras),
+            Phase::Cancelled => {
+                context.notify(
+                    NoticeKind::Info,
+                    i18n::get("bclash.core.toast.extras_cancelled"),
+                );
+                None
+            }
+            Phase::Failed(error) => {
+                context.notify(
+                    NoticeKind::Error,
+                    i18n::format("bclash.core.toast.extras_failed", &[&error]),
+                );
+                Some(Vec::new())
+            }
+        },
+        Err(error) => {
+            context.notify(
+                NoticeKind::Error,
+                i18n::format("bclash.core.toast.extras_failed", &[&error]),
+            );
+            Some(Vec::new())
+        }
+    }
+}
+
 enum Phase<T> {
     Done(T),
     Cancelled,
@@ -323,7 +414,7 @@ async fn phase<T>(
             biased;
             command = commands.recv() => match command {
                 Some(Command::Stop) | None => return Phase::Cancelled,
-                Some(Command::Start | Command::Download) => {}
+                Some(Command::Start | Command::Download | Command::SwitchKernel(_)) => {}
                 Some(other) => apply_command(context, other),
             },
             result = &mut future => return match result {
@@ -368,6 +459,11 @@ async fn start(
     let proxy_update_intervals = config.proxy_update_intervals();
     let rule_update_intervals = std::mem::take(&mut config.rule_providers);
     let binary = paths.binary();
+    if context.state().installed_version.is_none()
+        && let Some(version) = install::probe_installed_version(&binary).await
+    {
+        context.update(|state| state.installed_version = Some(version));
+    }
     verify_kernel(&binary)?;
     match geo::complete(&paths.work, &config, context).await {
         Ok(labels) if !labels.is_empty() => {
@@ -436,6 +532,14 @@ fn reset(context: &Context, core: CoreStatus) {
         let owns_instance = state.owns_instance;
         let traffic_history = std::mem::take(&mut state.traffic_history);
         let ip_purity = std::mem::take(&mut state.ip_purity);
+        let releases = std::mem::take(&mut state.releases);
+        let installed_version = state.installed_version.take();
+        let switching_version = (!matches!(
+            core,
+            CoreStatus::Stopped | CoreStatus::Failed(_) | CoreStatus::Running
+        ))
+        .then(|| state.switching_version.take())
+        .flatten();
         let system_proxy = SystemProxyState {
             desired: state.system_proxy.desired,
             active: state.system_proxy.active,
@@ -451,6 +555,9 @@ fn reset(context: &Context, core: CoreStatus) {
             owns_instance,
             traffic_history,
             ip_purity,
+            releases,
+            installed_version,
+            switching_version,
             system_proxy,
             core,
             ..BackendState::default()

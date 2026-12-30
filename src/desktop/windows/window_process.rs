@@ -133,7 +133,7 @@ impl Serialize for StateView<'_> {
             Page::Logs => fields!(logs),
             Page::Connections => fields!(connections, traffic),
             Page::Traffic => fields!(traffic_history),
-            Page::Options => {}
+            Page::Options => fields!(releases, installed_version, switching_version),
         }
         map.end()
     }

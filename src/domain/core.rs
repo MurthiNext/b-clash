@@ -34,6 +34,30 @@ pub struct SystemProxyState {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelRelease {
+    pub tag: String,
+    pub version: String,
+    #[serde(default)]
+    pub commit: Option<String>,
+    pub prerelease: bool,
+    pub published_at: String,
+    pub asset_name: String,
+    pub asset_size: u64,
+    pub asset_digest: Option<String>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KernelReleasesState {
+    pub items: Vec<KernelRelease>,
+    pub loading: bool,
+    pub loaded: bool,
+    pub has_more: bool,
+    pub next_page: u32,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct TestProgress {
     pub total: usize,

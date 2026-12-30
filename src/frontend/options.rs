@@ -1,14 +1,14 @@
 use std::{io, path::Path};
 
 use eframe::egui::{
-    self, Align, Button, Label, Layout, Margin, ProgressBar, Rect, RichText, Sense, Stroke,
+    self, Align, Button, Frame, Label, Layout, Margin, ProgressBar, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, Vec2,
 };
 
 use crate::{
-    backend::{Command, Paths},
+    backend::{Command, Paths, ReleasesRequest},
     desktop,
-    domain::{BackendState, CoreStatus},
+    domain::{BackendState, CoreStatus, KernelRelease},
     i18n,
     settings::{CloseBehavior, GithubProxy, IpPuritySite, Preferences, Settings, Theme},
 };
@@ -21,6 +21,9 @@ use super::{
 
 const ROW_HEIGHT: f32 = 40.0;
 const MODE_BUTTON_HEIGHT: f32 = ROW_HEIGHT * 2.0;
+const RELEASE_ROW_HEIGHT: f32 = 36.0;
+const RELEASE_VISIBLE_ROWS: f32 = 5.0;
+const RELEASE_ACTION_WIDTH: f32 = 54.0;
 const SELECT_WIDTH: f32 = 180.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -143,7 +146,7 @@ impl Entry {
             Self::RememberSize => "保存 尺寸 最大化",
             Self::SystemFrame => "标题栏 原生 关闭 最大化",
             Self::Core => {
-                "重启 启动 停止 重试 取消 版本 加载配置 控制器 下载 更新 内核 github geo geosite geoip asn mmdb 补齐 额外 文件"
+                "重启 启动 停止 重试 取消 版本 加载配置 控制器 下载 更新 内核 github geo geosite geoip asn mmdb 补齐 额外 文件 release prerelease 预发布 切换 版本列表"
             }
             Self::SystemProxy => "系统代理 代理 开关 proxy http socks wininet",
             Self::TunMode => "tun 虚拟网卡 接管 全局 流量 管理员",
@@ -163,6 +166,8 @@ pub struct Options {
     transition: Transition,
     #[cfg_attr(windows, serde(skip))]
     reveal: Option<Reveal>,
+    #[cfg_attr(windows, serde(skip))]
+    requested_releases_page: u32,
     error: Option<String>,
     general: General,
 }
@@ -257,6 +262,7 @@ impl Options {
             transition,
             section,
             reveal,
+            requested_releases_page,
             error,
             general,
             ..
@@ -264,7 +270,15 @@ impl Options {
         scroll.id_salt(*section).show(ui, |ui| {
             transition.show(ui, |ui| {
                 if *section == Section::Core {
-                    let rect = core_card(ui, colors, data, backend, error);
+                    let rect = core_card(
+                        ui,
+                        colors,
+                        data,
+                        backend,
+                        &mut preferences.values.show_prerelease,
+                        requested_releases_page,
+                        error,
+                    );
                     highlight(ui, colors, reveal, Entry::Core, rect);
                     ui.add_space(8.0);
                     let (proxy_rect, tun_rect) = proxy_mode_card(ui, colors, data, backend, error);
@@ -761,8 +775,22 @@ fn core_card(
     colors: Palette,
     data: &BackendState,
     backend: &dyn BackendClient,
+    show_prerelease: &mut bool,
+    requested_releases_page: &mut u32,
     error: &mut Option<String>,
 ) -> Rect {
+    let installed = backend
+        .paths()
+        .binary()
+        .metadata()
+        .is_ok_and(|info| info.is_file() && info.len() > 0);
+    let current_version = data
+        .version
+        .value
+        .as_ref()
+        .map(|version| version.version.as_str())
+        .or(data.installed_version.as_deref());
+
     colors
         .card(14)
         .show(ui, |ui| {
@@ -771,86 +799,548 @@ fn core_card(
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 Icon::Core.paint(ui, rect.center(), 13.0, colors.muted);
                 ui.label(RichText::new("mihomo").size(14.5));
-                if let Some(version) = &data.version.value {
-                    ui.label(theme::digits(&version.version, 14.0, colors.muted));
+                if let Some(version) = current_version {
+                    ui.label(theme::digits(version, 14.0, colors.muted));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     status(ui, colors, data)
                 });
             });
-            stage(ui, colors, data);
-            ui.add_space(3.0);
+
+            ui.add_space(4.0);
+            let controls_width = 28.0 * 2.0 + 4.0;
+            let stage_width = (ui.available_width() - controls_width - 10.0).max(80.0);
+            let has_progress = matches!(
+                data.core,
+                CoreStatus::Downloading { total, .. } if total > 0
+            ) || matches!(data.core, CoreStatus::Extras { .. });
             ui.horizontal(|ui| {
-                let installed = backend
-                    .paths()
-                    .binary()
-                    .metadata()
-                    .is_ok_and(|info| info.is_file() && info.len() > 0);
-                let action = match data.core {
-                    CoreStatus::Starting | CoreStatus::Running => {
-                        if ui.button(i18n::get("bclash.core.restart")).clicked() {
-                            Some(Command::Start)
-                        } else if ui.button(i18n::get("bclash.core.stop")).clicked() {
-                            Some(Command::Stop)
-                        } else {
-                            None
-                        }
-                    }
-                    CoreStatus::Failed(_) | CoreStatus::Stopped => {
-                        if installed {
-                            let label = if matches!(data.core, CoreStatus::Stopped) {
-                                i18n::get("bclash.core.start")
-                            } else {
-                                i18n::get("bclash.core.retry")
-                            };
-                            if ui
-                                .add(
-                                    Button::new(RichText::new(label).color(colors.accent_text))
-                                        .fill(colors.selected),
-                                )
-                                .clicked()
-                            {
-                                Some(Command::Start)
-                            } else if ui.button(i18n::get("bclash.core.redownload")).clicked() {
-                                Some(Command::Download)
-                            } else {
-                                None
-                            }
-                        } else if ui
-                            .add(
-                                Button::new(
-                                    RichText::new(i18n::get("bclash.core.download"))
-                                        .color(colors.accent_text),
-                                )
-                                .fill(colors.selected),
-                            )
-                            .clicked()
-                        {
-                            Some(Command::Download)
-                        } else {
-                            None
-                        }
-                    }
-                    CoreStatus::Preparing
-                    | CoreStatus::Downloading { .. }
-                    | CoreStatus::Extras { .. } => ui
-                        .button(i18n::get("bclash.core.cancel"))
-                        .clicked()
-                        .then_some(Command::Stop),
-                    CoreStatus::Stopping => None,
-                };
-                if let Some(action) = action {
-                    *error =
-                        (!backend.send(action)).then(|| i18n::get("bclash.core.busy").to_owned());
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if has_progress {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(stage_width, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| stage(ui, colors, data),
+                    );
+                } else {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(stage_width, 28.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            stage(ui, colors, data);
+                        },
+                    );
                 }
-                if matches!(data.core, CoreStatus::Starting | CoreStatus::Running) {
-                    ui.add_enabled(false, Button::new(i18n::get("bclash.core.download")))
-                        .on_disabled_hover_text(i18n::get("bclash.core.download_hint"));
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if let Some(action) = core_control_icons(ui, colors, &data.core, installed) {
+                        *error = (!backend.send(action))
+                            .then(|| i18n::get("bclash.core.busy").to_owned());
+                    }
+                });
             });
+
+            ui.add_space(10.0);
+            let divider_width = ui.available_width();
+            let (divider_rect, _) =
+                ui.allocate_exact_size(Vec2::new(divider_width, 1.0), Sense::hover());
+            ui.painter().hline(
+                divider_rect.x_range(),
+                divider_rect.center().y,
+                Stroke::new(1.0_f32, colors.line),
+            );
+            ui.add_space(8.0);
+
+            core_releases_section(
+                ui,
+                colors,
+                data,
+                backend,
+                installed,
+                current_version,
+                show_prerelease,
+                requested_releases_page,
+                error,
+            );
         })
         .response
         .rect
+}
+
+fn core_control_icons(
+    ui: &mut Ui,
+    colors: Palette,
+    core: &CoreStatus,
+    installed: bool,
+) -> Option<Command> {
+    let mut action = None;
+
+    let (power_icon, power_enabled, power_idle, power_hover, power_tip, power_cmd) = match core {
+        CoreStatus::Starting | CoreStatus::Running => (
+            Icon::PowerOff,
+            true,
+            colors.green,
+            colors.red,
+            i18n::get("bclash.core.stop_kernel"),
+            Some(Command::Stop),
+        ),
+        CoreStatus::Stopped | CoreStatus::Failed(_) if installed => (
+            Icon::PowerOff,
+            true,
+            colors.muted,
+            colors.accent_text,
+            if matches!(core, CoreStatus::Stopped) {
+                i18n::get("bclash.core.start_kernel")
+            } else {
+                i18n::get("bclash.core.retry")
+            },
+            Some(Command::Start),
+        ),
+        CoreStatus::Stopped | CoreStatus::Failed(_) => (
+            Icon::PowerOff,
+            false,
+            colors.muted,
+            colors.muted,
+            i18n::get("bclash.core.install_first_hint"),
+            None,
+        ),
+        CoreStatus::Preparing | CoreStatus::Downloading { .. } | CoreStatus::Extras { .. } => (
+            Icon::Close,
+            true,
+            colors.secondary,
+            colors.red,
+            i18n::get("bclash.core.cancel"),
+            Some(Command::Stop),
+        ),
+        CoreStatus::Stopping => (
+            Icon::PowerOff,
+            false,
+            colors.muted,
+            colors.muted,
+            i18n::get("bclash.core.status.stopping"),
+            None,
+        ),
+    };
+    let power_response = ui
+        .add_enabled_ui(power_enabled, |ui| {
+            widgets::icon_button(
+                ui,
+                power_icon,
+                power_tip,
+                28.0,
+                12.0,
+                [power_idle, power_hover],
+                colors,
+            )
+        })
+        .inner;
+    if power_enabled {
+        if power_response.on_hover_text(power_tip).clicked() {
+            action = power_cmd;
+        }
+    } else {
+        power_response.on_disabled_hover_text(power_tip);
+    }
+
+    let can_restart = matches!(core, CoreStatus::Starting | CoreStatus::Running);
+    let restart_tip = if can_restart {
+        i18n::get("bclash.core.restart")
+    } else {
+        i18n::get("bclash.core.restart_hint")
+    };
+    let restart_response = ui
+        .add_enabled_ui(can_restart, |ui| {
+            widgets::icon_button(
+                ui,
+                Icon::Refresh,
+                restart_tip,
+                28.0,
+                11.5,
+                [colors.secondary, colors.text],
+                colors,
+            )
+        })
+        .inner;
+    if can_restart {
+        if restart_response.on_hover_text(restart_tip).clicked() {
+            action = Some(Command::Start);
+        }
+    } else {
+        restart_response.on_disabled_hover_text(restart_tip);
+    }
+
+    action
+}
+
+#[expect(clippy::too_many_arguments)]
+fn core_releases_section(
+    ui: &mut Ui,
+    colors: Palette,
+    data: &BackendState,
+    backend: &dyn BackendClient,
+    installed: bool,
+    current_version: Option<&str>,
+    show_prerelease: &mut bool,
+    requested_releases_page: &mut u32,
+    error: &mut Option<String>,
+) {
+    let releases = &data.releases;
+    if !releases.loaded
+        && !releases.loading
+        && releases.error.is_none()
+        && *requested_releases_page == 0
+        && backend.send(Command::FetchReleases(ReleasesRequest::Initial))
+    {
+        *requested_releases_page = 1;
+    }
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(
+            RichText::new(i18n::get("bclash.core.releases.title"))
+                .size(12.0)
+                .color(colors.muted),
+        );
+        if releases.loading {
+            ui.add(egui::Spinner::new().size(12.0).color(colors.accent_text));
+        } else {
+            let tip = i18n::get("bclash.core.releases.refresh");
+            let refresh = widgets::icon_button(
+                ui,
+                Icon::Refresh,
+                tip,
+                22.0,
+                10.0,
+                [colors.muted, colors.text],
+                colors,
+            );
+            if refresh.on_hover_text(tip).clicked() {
+                *requested_releases_page = 1;
+                *error = (!backend.send(Command::FetchReleases(ReleasesRequest::Refresh)))
+                    .then(|| i18n::get("bclash.core.busy").to_owned());
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            widgets::compact_toggle(
+                ui,
+                show_prerelease,
+                i18n::get("bclash.core.releases.show_prerelease"),
+                colors,
+            );
+            ui.label(
+                RichText::new(i18n::get("bclash.core.releases.show_prerelease"))
+                    .size(12.0)
+                    .color(colors.muted),
+            );
+        });
+    });
+
+    ui.add_space(6.0);
+
+    let visible: Vec<&KernelRelease> = releases
+        .items
+        .iter()
+        .filter(|release| *show_prerelease || !release.prerelease)
+        .collect();
+    let list_height = RELEASE_VISIBLE_ROWS * RELEASE_ROW_HEIGHT;
+    let core_busy = matches!(
+        data.core,
+        CoreStatus::Preparing
+            | CoreStatus::Downloading { .. }
+            | CoreStatus::Extras { .. }
+            | CoreStatus::Stopping
+    );
+
+    Frame::new()
+        .fill(colors.panel)
+        .stroke(Stroke::new(1.0_f32, colors.line))
+        .corner_radius(8)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if visible.is_empty() {
+                let (box_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), list_height),
+                    Sense::hover(),
+                );
+                if releases.loading {
+                    let text = i18n::get("bclash.core.releases.loading");
+                    let galley = ui.painter().layout_no_wrap(
+                        text.to_owned(),
+                        egui::FontId::proportional(12.5),
+                        colors.muted,
+                    );
+                    let spinner_size = 13.0;
+                    let gap = 7.0;
+                    let total_width = spinner_size + gap + galley.size().x;
+                    let content_rect = Rect::from_center_size(
+                        box_rect.center(),
+                        Vec2::new(total_width.min(box_rect.width()), 20.0),
+                    );
+                    let mut row = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(content_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    row.spacing_mut().item_spacing.x = gap;
+                    row.add(
+                        egui::Spinner::new()
+                            .size(spinner_size)
+                            .color(colors.accent_text),
+                    );
+                    row.add(
+                        Label::new(RichText::new(text).size(12.5).color(colors.muted))
+                            .selectable(false),
+                    );
+                } else if let Some(load_error) = &releases.error {
+                    let content_rect = Rect::from_center_size(
+                        box_rect.center(),
+                        Vec2::new((box_rect.width() - 32.0).max(80.0), 54.0),
+                    );
+                    let mut column = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(content_rect)
+                            .layout(Layout::top_down(Align::Center)),
+                    );
+                    column.spacing_mut().item_spacing.y = 8.0;
+                    column.label(RichText::new(load_error).size(12.0).color(colors.red));
+                    if column.button(i18n::get("bclash.core.retry")).clicked() {
+                        *requested_releases_page = 1;
+                        *error = (!backend.send(Command::FetchReleases(ReleasesRequest::Refresh)))
+                            .then(|| i18n::get("bclash.core.busy").to_owned());
+                    }
+                } else {
+                    ui.painter().text(
+                        box_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        i18n::get("bclash.core.releases.empty"),
+                        egui::FontId::proportional(12.5),
+                        colors.muted,
+                    );
+                }
+                return;
+            }
+
+            let scroll = egui::ScrollArea::vertical()
+                .id_salt("core-releases")
+                .min_scrolled_height(list_height)
+                .max_height(list_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let has_footer = releases.loading || releases.error.is_some();
+                    for (index, release) in visible.iter().enumerate() {
+                        let is_current = current_version.is_some_and(|current| {
+                            current == release.version || current == release.tag
+                        });
+                        let is_switching =
+                            data.switching_version.as_deref() == Some(release.version.as_str());
+                        if let Some(target) = release_row(
+                            ui,
+                            colors,
+                            release,
+                            is_current,
+                            is_switching,
+                            installed,
+                            core_busy,
+                        ) {
+                            *error = (!backend.send(Command::SwitchKernel(target)))
+                                .then(|| i18n::get("bclash.core.busy").to_owned());
+                        }
+                        if index + 1 < visible.len() || has_footer {
+                            let y = ui.cursor().top();
+                            let rect = ui.max_rect();
+                            ui.painter().hline(
+                                (rect.left() + 10.0)..=(rect.right() - 10.0),
+                                y,
+                                Stroke::new(1.0_f32, colors.line),
+                            );
+                        }
+                    }
+
+                    if releases.loading {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), RELEASE_ROW_HEIGHT),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add_space(12.0);
+                                ui.add(egui::Spinner::new().size(12.0).color(colors.accent_text));
+                                ui.label(
+                                    RichText::new(i18n::get("bclash.core.releases.loading_more"))
+                                        .size(12.0)
+                                        .color(colors.muted),
+                                );
+                            },
+                        );
+                    } else if let Some(load_error) = &releases.error {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), RELEASE_ROW_HEIGHT),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add_space(12.0);
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(load_error).size(12.0).color(colors.red),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add_space(10.0);
+                                    if ui.button(i18n::get("bclash.core.retry")).clicked() {
+                                        *requested_releases_page = releases.next_page;
+                                        *error = (!backend
+                                            .send(Command::FetchReleases(ReleasesRequest::More)))
+                                        .then(|| i18n::get("bclash.core.busy").to_owned());
+                                    }
+                                });
+                            },
+                        );
+                    }
+                });
+
+            let near_bottom = scroll.state.offset.y + scroll.inner_rect.height()
+                >= scroll.content_size.y - RELEASE_ROW_HEIGHT * 1.5;
+            let need_more_for_filter = visible.len() < RELEASE_VISIBLE_ROWS as usize;
+            if releases.loaded
+                && releases.has_more
+                && !releases.loading
+                && releases.error.is_none()
+                && (near_bottom || need_more_for_filter)
+                && *requested_releases_page < releases.next_page
+                && backend.send(Command::FetchReleases(ReleasesRequest::More))
+            {
+                *requested_releases_page = releases.next_page;
+            }
+        });
+}
+
+fn release_row(
+    ui: &mut Ui,
+    colors: Palette,
+    release: &KernelRelease,
+    is_current: bool,
+    is_switching: bool,
+    installed: bool,
+    core_busy: bool,
+) -> Option<KernelRelease> {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), RELEASE_ROW_HEIGHT),
+        Sense::hover(),
+    );
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() || ui.rect_contains_pointer(rect),
+        0.14,
+    );
+    if is_current {
+        ui.painter().rect_filled(
+            rect.shrink2(Vec2::new(3.0, 2.0)),
+            6.0,
+            colors.selected.gamma_multiply(0.35),
+        );
+    }
+    if hover > 0.001 {
+        ui.painter().rect_filled(
+            rect.shrink2(Vec2::new(3.0, 2.0)),
+            6.0,
+            colors.overlay.gamma_multiply(14.0 / 255.0 * hover),
+        );
+    }
+
+    let mut chosen = None;
+    let inner = rect.shrink2(Vec2::new(10.0, 0.0));
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .id_salt((&release.tag, &release.asset_name))
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 8.0;
+
+    let display_version = release
+        .commit
+        .as_deref()
+        .and_then(|hash| {
+            release
+                .version
+                .strip_suffix(hash)
+                .and_then(|prefix| prefix.strip_suffix('-'))
+                .filter(|prefix| !prefix.is_empty())
+        })
+        .unwrap_or(release.version.as_str());
+    let version_text = if is_current {
+        RichText::new(display_version).size(13.0).color(colors.text)
+    } else {
+        RichText::new(display_version)
+            .size(13.0)
+            .color(colors.secondary)
+    };
+    row.add(Label::new(version_text).truncate().selectable(false));
+    if let Some(commit) = &release.commit {
+        widgets::code_pill(&mut row, commit, colors.raised, colors.muted);
+    }
+    if release.prerelease {
+        widgets::tag_pill(
+            &mut row,
+            i18n::get("bclash.core.releases.prerelease"),
+            colors.orange.gamma_multiply(0.18),
+            colors.orange,
+        );
+    }
+
+    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        if is_switching {
+            let (slot, _) =
+                ui.allocate_exact_size(Vec2::new(RELEASE_ACTION_WIDTH, 22.0), Sense::hover());
+            ui.painter().text(
+                slot.center(),
+                egui::Align2::CENTER_CENTER,
+                i18n::get("bclash.core.releases.switching"),
+                egui::FontId::proportional(12.0),
+                colors.accent_text,
+            );
+        } else if is_current {
+            let (slot, _) =
+                ui.allocate_exact_size(Vec2::new(RELEASE_ACTION_WIDTH, 22.0), Sense::hover());
+            ui.painter().text(
+                slot.center(),
+                egui::Align2::CENTER_CENTER,
+                i18n::get("bclash.core.releases.current"),
+                egui::FontId::proportional(12.0),
+                colors.accent_text,
+            );
+        } else {
+            let label = if installed {
+                i18n::get("bclash.core.releases.switch")
+            } else {
+                i18n::get("bclash.core.releases.install")
+            };
+            let button = ui.add_enabled(
+                !core_busy,
+                Button::new(RichText::new(label).size(12.0).color(colors.secondary))
+                    .min_size(Vec2::new(RELEASE_ACTION_WIDTH, 22.0))
+                    .corner_radius(6),
+            );
+            if core_busy {
+                button.on_disabled_hover_text(i18n::get("bclash.core.releases.switch_busy"));
+            } else if button.clicked() {
+                chosen = Some(release.clone());
+            }
+        }
+        if !release.published_at.is_empty() {
+            ui.label(
+                RichText::new(&release.published_at)
+                    .size(11.5)
+                    .color(colors.muted),
+            );
+        }
+    });
+
+    chosen
 }
 
 pub fn status(ui: &mut Ui, colors: Palette, data: &BackendState) {

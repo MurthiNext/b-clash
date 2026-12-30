@@ -23,7 +23,7 @@ use tokio_tungstenite::{
 use super::{
     Command, Context, Paths, Selection, TestScope,
     config::{Controller, HealthCheckConfig, SystemProxyTarget},
-    geo, ippuretest,
+    geo, install, ippuretest,
     system_proxy::SystemProxyManager,
     traffic::TrafficRecorder,
 };
@@ -296,7 +296,13 @@ impl Api {
                                 });
                             }
                         }
-                        control @ (Command::Start | Command::Stop | Command::Download) => {
+                        Command::FetchReleases(request) => {
+                            install::spawn_fetch_releases(context, request);
+                        }
+                        control @ (Command::Start
+                        | Command::Stop
+                        | Command::Download
+                        | Command::SwitchKernel(_)) => {
                             tasks.abort_all();
                             return Some(control);
                         }
@@ -326,8 +332,14 @@ impl Api {
                         return Online::Closed;
                     };
                     match command {
-                        control @ (Command::Start | Command::Stop | Command::Download) => {
+                        control @ (Command::Start
+                        | Command::Stop
+                        | Command::Download
+                        | Command::SwitchKernel(_)) => {
                             return Online::Command(control);
+                        }
+                        Command::FetchReleases(request) => {
+                            install::spawn_fetch_releases(context, request);
                         }
                         Command::ClearLogs => context.clear_logs(),
                         Command::SetGithubProxy(proxy) => context.set_github_proxy(proxy),
@@ -347,6 +359,8 @@ impl Api {
                         Ok(version) => {
                             context.update(|state| {
                                 state.core = CoreStatus::Running;
+                                state.installed_version = Some(version.version.clone());
+                                state.switching_version = None;
                                 state.version.update(Ok(version));
                             });
                             return Online::Ready;

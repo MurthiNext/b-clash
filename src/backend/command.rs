@@ -1,15 +1,24 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::RoutingMode,
+    domain::{KernelRelease, RoutingMode},
     settings::{GithubProxy, IpPuritySite},
 };
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum ReleasesRequest {
+    Initial,
+    Refresh,
+    More,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Command {
     Start,
     Stop,
     Download,
+    SwitchKernel(KernelRelease),
+    FetchReleases(ReleasesRequest),
     Select(Selection),
     SwitchMode(RoutingMode),
     HealthCheck(TestScope),

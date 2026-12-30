@@ -95,6 +95,7 @@ pub struct Settings {
     #[serde(alias = "speedtestOnStart")]
     pub healthcheck_on_start: bool,
     pub system_proxy: bool,
+    pub show_prerelease: bool,
     pub table_widths: BTreeMap<String, Vec<u32>>,
 }
 
@@ -199,6 +200,7 @@ impl Default for Settings {
             show_ip_purity: true,
             healthcheck_on_start: true,
             system_proxy: false,
+            show_prerelease: false,
             table_widths: BTreeMap::new(),
         }
     }

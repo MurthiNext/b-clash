@@ -12,7 +12,7 @@ mod supervisor;
 mod system_proxy;
 mod traffic;
 
-pub use command::{Command, Selection, TestScope};
+pub use command::{Command, ReleasesRequest, Selection, TestScope};
 pub use paths::Paths;
 
 use std::{

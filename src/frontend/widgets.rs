@@ -37,6 +37,8 @@ pub enum Icon {
     Copy = 0xf0c5,
     Paint = 0xf1fc,
     Swatch = 0xf5c3,
+    PowerOff = 0xf011,
+    Refresh = 0xf2f1,
 }
 
 const FLOATING_SIZE: f32 = 52.0;
@@ -167,7 +169,7 @@ fn floating_progress(
 
 impl Icon {
     #[expect(dead_code)]
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::Proxy,
         Self::Rules,
         Self::Logs,
@@ -192,6 +194,8 @@ impl Icon {
         Self::Copy,
         Self::Paint,
         Self::Swatch,
+        Self::PowerOff,
+        Self::Refresh,
     ];
 
     pub fn glyph(self) -> char {
@@ -460,6 +464,103 @@ fn chevron(ui: &Ui, center: Pos2, open: bool, colors: Palette) {
             center + Vec2::new(3.0, dy),
         ],
         Stroke::new(1.6_f32, tint),
+    );
+}
+
+pub fn icon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    size: f32,
+    glyph_size: f32,
+    tints: [Color32; 2],
+    colors: Palette,
+) -> Response {
+    let [idle, hovered_color] = tints;
+    let enabled = ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    let motion = if enabled { hover(ui, &response) } else { 0.0 };
+    if motion > 0.001 {
+        ui.painter().rect_filled(
+            rect,
+            6.0,
+            colors.overlay.gamma_multiply(16.0 / 255.0 * motion),
+        );
+    }
+    if enabled && response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0_f32, colors.accent_text),
+            StrokeKind::Inside,
+        );
+    }
+    let tint = idle.lerp_to_gamma(hovered_color, motion);
+    icon.paint(ui, rect.center(), glyph_size, tint);
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub fn compact_toggle(ui: &mut Ui, value: &mut bool, label: &str, colors: Palette) -> Response {
+    let enabled = ui.is_enabled();
+    let track_size = Vec2::new(30.0, 18.0);
+    let (rect, mut response) = ui.allocate_exact_size(track_size, Sense::click());
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, *value, label));
+    let amount = ui.ctx().animate_bool_with_time(response.id, *value, 0.14);
+    let hover_amount = if enabled { hover(ui, &response) } else { 0.0 };
+    let fill = colors
+        .line
+        .lerp_to_gamma(colors.accent, amount)
+        .lerp_to_gamma(colors.overlay, 0.08 * hover_amount);
+    ui.painter().rect_filled(rect, 9, fill);
+    if enabled && response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            11,
+            Stroke::new(1.0_f32, colors.accent_text),
+            StrokeKind::Outside,
+        );
+    }
+    let x = egui::lerp((rect.left() + 9.0)..=(rect.right() - 9.0), amount);
+    let center = Pos2::new(x, rect.center().y);
+    ui.painter().circle_filled(
+        center + Vec2::new(0.0, 0.5),
+        7.2,
+        Color32::from_black_alpha(26),
+    );
+    ui.painter().circle_filled(center, 6.8, Color32::WHITE);
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub fn tag_pill(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) {
+    pill_with_font(ui, text, FontId::proportional(11.0), fill, ink);
+}
+
+pub fn code_pill(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) {
+    pill_with_font(ui, text, FontId::monospace(11.0), fill, ink);
+}
+
+fn pill_with_font(ui: &mut Ui, text: &str, font: FontId, fill: Color32, ink: Color32) {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
+    let width = galley.size().x + 12.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
+    ui.painter().rect_filled(rect, 6.0, fill);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        ink,
     );
 }
 

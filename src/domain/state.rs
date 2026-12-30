@@ -4,9 +4,9 @@ use crate::settings::IpPuritySite;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Catalog, ConfiguredGroup, Connections, CoreStatus, Feed, GeoResources, IpPurity, Log, LogLevel,
-    ProxyProviders, RoutingMode, RuleProviders, Rules, SystemProxyState, TestProgress, Traffic,
-    TrafficTotals, Version,
+    Catalog, ConfiguredGroup, Connections, CoreStatus, Feed, GeoResources, IpPurity,
+    KernelReleasesState, Log, LogLevel, ProxyProviders, RoutingMode, RuleProviders, Rules,
+    SystemProxyState, TestProgress, Traffic, TrafficTotals, Version,
 };
 
 pub const LOG_LIMIT: usize = 500;
@@ -20,6 +20,9 @@ pub struct BackendState {
     /// 核心会话版本，仅在生命周期切换时递增，用于 UI 会话重置。
     pub session: u64,
     pub core: CoreStatus,
+    pub installed_version: Option<String>,
+    pub switching_version: Option<String>,
+    pub releases: KernelReleasesState,
     pub owns_instance: bool,
     pub endpoint: Option<String>,
     pub version: Feed<Version>,

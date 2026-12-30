@@ -1,10 +1,12 @@
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{
         Arc, Mutex, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
 };
+
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::{
     domain::{BackendState, Notice, NoticeKind},
@@ -15,6 +17,22 @@ pub(crate) type Repaint = Arc<dyn Fn() + Send + Sync>;
 
 const NOTICE_LIMIT: usize = 32;
 
+pub(crate) struct TagCommitCache {
+    pub commits: BTreeMap<String, String>,
+    pub next_page: u32,
+    pub has_more: bool,
+}
+
+impl Default for TagCommitCache {
+    fn default() -> Self {
+        Self {
+            commits: BTreeMap::new(),
+            next_page: 1,
+            has_more: true,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Context {
     state: Arc<RwLock<BackendState>>,
@@ -22,6 +40,8 @@ pub(crate) struct Context {
     repaint: Arc<Mutex<Option<Repaint>>>,
     github_proxy: Arc<AtomicU8>,
     healthcheck_on_start: Arc<AtomicBool>,
+    releases_generation: Arc<AtomicU64>,
+    tag_commits: Arc<AsyncMutex<TagCommitCache>>,
 }
 
 impl Context {
@@ -34,6 +54,8 @@ impl Context {
             repaint: Arc::new(Mutex::new(None)),
             github_proxy: Arc::new(AtomicU8::new(proxy.code())),
             healthcheck_on_start: Arc::new(AtomicBool::new(healthcheck_on_start)),
+            releases_generation: Arc::new(AtomicU64::new(0)),
+            tag_commits: Arc::new(AsyncMutex::new(TagCommitCache::default())),
         }
     }
 
@@ -101,6 +123,18 @@ impl Context {
 
     pub fn set_healthcheck_on_start(&self, enabled: bool) {
         self.healthcheck_on_start.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn next_releases_generation(&self) -> u64 {
+        self.releases_generation.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub fn releases_generation(&self) -> u64 {
+        self.releases_generation.load(Ordering::Relaxed)
+    }
+
+    pub fn tag_commits(&self) -> &Arc<AsyncMutex<TagCommitCache>> {
+        &self.tag_commits
     }
 
     fn repaint(&self) {
